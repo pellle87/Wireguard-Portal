@@ -36,7 +36,8 @@ Users sign in, and their first VPN connection is created automatically. They can
 - **Admin**: overview, users (disable, enable, delete, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
 - **WireGuard on the same host or a separate host**: the same agent script runs inside the Docker container or on any Linux server.
 - **Signed releases and in-app updates**: release packages are signed with **Ed25519 and ML-DSA-65** (post-quantum). The admin UI shows when a new version is available and installs it after verifying both signatures.
-- No OS cron jobs are needed. Swedish and English UI.
+- Light and dark mode (automatic or chosen per user), Swedish and English UI.
+- Everything is served locally: jQuery and all assets ship with the portal, and no CDNs are used. No OS cron jobs are needed.
 
 ## Screenshots
 
@@ -48,6 +49,8 @@ Users sign in, and their first VPN connection is created automatically. They can
 | Admin overview | Users |
 | ![Networks and firewall](docs/screenshots/admin-network-firewall.png) | ![Access profiles](docs/screenshots/admin-profiles.png) |
 | Network with firewall rules | Access profile mapped to an Entra group |
+| ![Dark mode – devices](docs/screenshots/dark-my-devices.png) | ![Dark mode – firewall](docs/screenshots/dark-admin-network-firewall.png) |
+| Dark mode | Dark mode – networks & firewall |
 
 ## How it works
 

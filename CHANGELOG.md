@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.03 – 2026-12-13
+
+- **Dark mode**: light, dark or automatic (follows the operating system). Switch with the button in the top bar or under My profile. The choice is saved per user, and in a cookie on the sign-in page.
+- QR codes are always shown black on white so phones can scan them in both themes.
+- All colours are now CSS variables.
+
 ## 0.02 – 2026-12-12
 
 - **Multiple tunnel networks** (e.g. Clients, Mobiles, Management). Each network has its own address pool, client routes (split/full tunnel), DNS, keepalive and NAT setting. All networks share one WireGuard interface and port.

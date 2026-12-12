@@ -17,6 +17,11 @@ if (is_post()) {
         redirect('profile.php');
     }
 
+    if ($action === 'theme') {
+        save_theme(post_str('theme', 5));
+        redirect('profile.php');
+    }
+
     if ($isLocal && $action === 'password') {
         $current = (string) ($_POST['current_password'] ?? '');
         $new = (string) ($_POST['new_password'] ?? '');
@@ -117,6 +122,17 @@ render_header(t('nav_profile'));
                     <option value=""><?= e(t('lang_default')) ?></option>
                     <option value="sv" <?= $user['lang'] === 'sv' ? 'selected' : '' ?>>Svenska</option>
                     <option value="en" <?= $user['lang'] === 'en' ? 'selected' : '' ?>>English</option>
+                </select>
+            </label>
+        </form>
+        <form method="post" class="form-inline">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="theme">
+            <label><?= e(t('theme')) ?>
+                <select name="theme" data-autosubmit>
+                    <?php foreach (THEMES as $option): ?>
+                        <option value="<?= e($option) ?>" <?= current_theme() === $option ? 'selected' : '' ?>><?= e(t('theme_' . $option)) ?></option>
+                    <?php endforeach; ?>
                 </select>
             </label>
         </form>

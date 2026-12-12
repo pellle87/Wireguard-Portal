@@ -22,6 +22,7 @@ require_once __DIR__ . '/networks.php';
 require_once __DIR__ . '/update.php';
 require_once __DIR__ . '/entra.php';
 require_once __DIR__ . '/jobs.php';
+require_once __DIR__ . '/theme.php';
 require_once __DIR__ . '/view.php';
 
 // Never show PHP errors to visitors; they go to the web server log.

@@ -5,7 +5,8 @@
 /** @var string $appName */
 /** @var bool $isAdminPage */
 ?><!DOCTYPE html>
-<html lang="<?= e(current_lang()) ?>">
+<?php $theme = current_theme(); ?>
+<html lang="<?= e(current_lang()) ?>" data-theme="<?= e($theme) ?>">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -31,12 +32,24 @@
                 <?= nav_link('admin/index.php', t('nav_admin'), true) ?>
             <?php endif; ?>
         </nav>
-        <form method="post" action="<?= e(url('logout.php')) ?>" class="logout-form">
-            <?= csrf_field() ?>
-            <span class="who"><?= e($user['display_name'] ?: $user['username']) ?></span>
-            <button type="submit" class="btn btn-small btn-ghost"><?= e(t('logout')) ?></button>
-        </form>
     <?php endif; ?>
+    <div class="topbar-right">
+        <form method="post" action="<?= e(url('theme.php')) ?>" class="theme-form">
+            <?= csrf_field() ?>
+            <input type="hidden" name="theme" value="<?= e(next_theme($theme)) ?>">
+            <input type="hidden" name="return" value="<?= e(current_page_path()) ?>">
+            <button type="submit" class="theme-toggle" title="<?= e(t('theme_' . $theme) . ' – ' . t('theme_change')) ?>" aria-label="<?= e(t('theme_change')) ?>">
+                <?= theme_icon($theme) ?>
+            </button>
+        </form>
+        <?php if (!$minimal && $user !== null): ?>
+            <form method="post" action="<?= e(url('logout.php')) ?>" class="logout-form">
+                <?= csrf_field() ?>
+                <span class="who"><?= e($user['display_name'] ?: $user['username']) ?></span>
+                <button type="submit" class="btn btn-small btn-ghost"><?= e(t('logout')) ?></button>
+            </form>
+        <?php endif; ?>
+    </div>
 </header>
 <?php if (!$minimal && $user !== null && $user['role'] === 'admin' && $isAdminPage): ?>
     <nav class="subnav">
