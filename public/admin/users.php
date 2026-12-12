@@ -1,0 +1,429 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__, 2) . '/src/bootstrap.php';
+
+$admin = require_admin();
+
+function load_target(int $id): array
+{
+    $target = db_one('SELECT * FROM users WHERE id = ?', [$id]);
+
+    if ($target === null) {
+        http_response_code(404);
+        exit(t('not_found'));
+    }
+
+    return $target;
+}
+
+if (is_post()) {
+    csrf_check();
+    $action = post_str('action', 50);
+    $id = post_int('id');
+
+    if ($action === 'create_local') {
+        $username = post_str('username', 100);
+        $password = (string) ($_POST['password'] ?? '');
+        $role = post_str('role') === 'admin' ? 'admin' : 'user';
+        $profileId = post_int('profile_id') ?: null;
+
+        if (!preg_match('/^[A-Za-z0-9._@-]{3,100}$/', $username)) {
+            flash('error', t('invalid_username'));
+        } elseif (!password_is_strong_enough($password)) {
+            flash('error', t('password_too_short'));
+        } elseif (post_str('email') !== '' && !filter_var(post_str('email'), FILTER_VALIDATE_EMAIL)) {
+            flash('error', t('invalid_email'));
+        } elseif (db_value("SELECT id FROM users WHERE auth_source = 'local' AND username = ?", [$username]) !== null) {
+            flash('error', t('username_taken'));
+        } else {
+            db_exec(
+                "INSERT INTO users (auth_source, username, display_name, email, password_hash, role, profile_id) "
+                . "VALUES ('local', ?, ?, ?, ?, ?, ?)",
+                [
+                    $username,
+                    post_str('display_name', 255) ?: $username,
+                    post_str('email', 255) ?: null,
+                    hash_password($password),
+                    $role,
+                    $profileId,
+                ]
+            );
+            $newId = (int) db()->lastInsertId();
+            audit('user_created', 'local ' . $username . ' role=' . $role, $newId);
+            flash('success', t('user_created'));
+            redirect('admin/users.php?id=' . $newId);
+        }
+
+        redirect('admin/users.php');
+    }
+
+    if ($id > 0) {
+        $target = load_target($id);
+        $isSelf = (int) $target['id'] === (int) $admin['id'];
+
+        switch ($action) {
+            case 'disable':
+                if (!$isSelf) {
+                    $reason = post_str('reason', 255);
+                    db_exec("UPDATE users SET status = 'disabled', disabled_reason = ? WHERE id = ?", [$reason ?: null, $id]);
+                    wg_bump_config_version();
+                    audit('user_disabled', $target['username'] . ($reason !== '' ? ': ' . $reason : ''), $id);
+                    flash('success', t('user_disabled'));
+                }
+                break;
+
+            case 'enable':
+                db_exec("UPDATE users SET status = 'active', disabled_reason = NULL WHERE id = ?", [$id]);
+                wg_bump_config_version();
+                audit('user_enabled', $target['username'], $id);
+                flash('success', t('user_enabled'));
+                break;
+
+            case 'delete':
+                if (!$isSelf) {
+                    db_exec('DELETE FROM users WHERE id = ?', [$id]);
+                    wg_bump_config_version();
+                    audit('user_deleted', $target['username'], $id);
+                    flash('success', t('user_deleted'));
+                    redirect('admin/users.php');
+                }
+                break;
+
+            case 'set_profile':
+                $profileId = post_int('profile_id') ?: null;
+                db_exec('UPDATE users SET profile_id = ? WHERE id = ?', [$profileId, $id]);
+                audit('user_profile_set', $target['username'] . ' profile=' . ($profileId ?? 'auto'), $id);
+                flash('success', t('saved'));
+                break;
+
+            case 'set_role':
+                if ($target['auth_source'] === 'local' && !$isSelf) {
+                    $role = post_str('role') === 'admin' ? 'admin' : 'user';
+                    db_exec('UPDATE users SET role = ? WHERE id = ?', [$role, $id]);
+                    audit('user_role_set', $target['username'] . ' role=' . $role, $id);
+                    flash('success', t('saved'));
+                }
+                break;
+
+            case 'reset_password':
+                $password = (string) ($_POST['password'] ?? '');
+
+                if ($target['auth_source'] !== 'local') {
+                    break;
+                }
+
+                if (!password_is_strong_enough($password)) {
+                    flash('error', t('password_too_short'));
+                } else {
+                    db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [hash_password($password), $id]);
+                    audit('password_reset', $target['username'], $id);
+                    flash('success', t('password_changed'));
+                }
+                break;
+
+            case 'reset_mfa':
+                db_exec('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$id]);
+                db_exec('DELETE FROM webauthn_credentials WHERE user_id = ?', [$id]);
+                audit('mfa_reset', $target['username'], $id);
+                flash('success', t('mfa_reset_done'));
+                break;
+
+            case 'device_toggle':
+                db_exec('UPDATE devices SET enabled = 1 - enabled WHERE id = ? AND user_id = ?', [post_int('device_id'), $id]);
+                wg_bump_config_version();
+                audit('device_toggled', 'device=' . post_int('device_id'), $id);
+                break;
+
+            case 'device_delete':
+                $device = db_one('SELECT id FROM devices WHERE id = ? AND user_id = ?', [post_int('device_id'), $id]);
+
+                if ($device !== null) {
+                    device_delete((int) $device['id']);
+                }
+                break;
+        }
+
+        redirect('admin/users.php?id=' . $id);
+    }
+
+    redirect('admin/users.php');
+}
+
+$profiles = profiles_all();
+$detailId = get_int('id');
+
+if ($detailId > 0) {
+    $target = load_target($detailId);
+    $devices = db_all(
+        'SELECT d.*, n.name AS network_name FROM devices d JOIN networks n ON n.id = d.network_id '
+        . 'WHERE d.user_id = ? ORDER BY d.created_at',
+        [$detailId]
+    );
+    $allowedNetworkIds = array_column(user_networks($target), 'id');
+    $allowedNetworkIds = array_map('intval', $allowedNetworkIds);
+    $passkeyCount = (int) db_value('SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?', [$detailId]);
+    $effective = effective_profile($target);
+    $isSelf = (int) $target['id'] === (int) $admin['id'];
+
+    render_header($target['username']);
+    ?>
+    <div class="page-head">
+        <h1><?= e($target['display_name'] ?: $target['username']) ?></h1>
+        <a href="<?= e(url('admin/users.php')) ?>">← <?= e(t('back')) ?></a>
+    </div>
+
+    <div class="grid-2">
+        <section class="card">
+            <h2><?= e(t('account')) ?></h2>
+            <dl class="kv">
+                <dt><?= e(t('username')) ?></dt><dd><?= e($target['username']) ?></dd>
+                <dt><?= e(t('account_type')) ?></dt><dd><?= e($target['auth_source'] === 'local' ? t('local_account') : 'Microsoft 365') ?></dd>
+                <dt><?= e(t('role')) ?></dt><dd><?= e($target['role'] === 'admin' ? t('role_admin') : t('role_user')) ?></dd>
+                <dt><?= e(t('status')) ?></dt>
+                <dd>
+                    <span class="badge <?= $target['status'] === 'active' ? 'badge-ok' : 'badge-warn' ?>">
+                        <?= e($target['status'] === 'active' ? t('active') : t('disabled')) ?>
+                    </span>
+                    <?php if (!empty($target['disabled_reason'])): ?>
+                        <span class="small muted"><?= e($target['disabled_reason']) ?></span>
+                    <?php endif; ?>
+                </dd>
+                <dt><?= e(t('profile')) ?></dt><dd><?= e($effective['name'] ?? '–') ?><?= $target['profile_id'] ? ' (' . e(t('manual')) . ')' : '' ?></dd>
+                <dt><?= e(t('mfa')) ?></dt>
+                <dd><?= (int) $target['totp_enabled'] === 1 ? 'TOTP ' : '' ?><?= $passkeyCount > 0 ? e(t('passkeys')) . ' (' . $passkeyCount . ')' : '' ?><?= ((int) $target['totp_enabled'] === 0 && $passkeyCount === 0) ? '–' : '' ?></dd>
+                <dt><?= e(t('last_login')) ?></dt><dd><?= e(format_datetime($target['last_login_at'])) ?></dd>
+                <dt><?= e(t('created')) ?></dt><dd><?= e(format_datetime($target['created_at'])) ?></dd>
+            </dl>
+        </section>
+
+        <section class="card">
+            <h2><?= e(t('actions')) ?></h2>
+
+            <form method="post" class="form-inline">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="set_profile">
+                <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                <label><?= e(t('profile')) ?>
+                    <select name="profile_id" data-autosubmit>
+                        <option value=""><?= e(t('profile_auto')) ?></option>
+                        <?php foreach ($profiles as $profile): ?>
+                            <option value="<?= (int) $profile['id'] ?>" <?= (int) $target['profile_id'] === (int) $profile['id'] ? 'selected' : '' ?>><?= e($profile['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </label>
+            </form>
+
+            <?php if ($target['auth_source'] === 'local' && !$isSelf): ?>
+                <form method="post" class="form-inline">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="set_role">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <label><?= e(t('role')) ?>
+                        <select name="role" data-autosubmit>
+                            <option value="user" <?= $target['role'] === 'user' ? 'selected' : '' ?>><?= e(t('role_user')) ?></option>
+                            <option value="admin" <?= $target['role'] === 'admin' ? 'selected' : '' ?>><?= e(t('role_admin')) ?></option>
+                        </select>
+                    </label>
+                </form>
+            <?php endif; ?>
+
+            <?php if (!$isSelf): ?>
+                <?php if ($target['status'] === 'active'): ?>
+                    <form method="post" class="form-inline" data-confirm="<?= e(t('confirm_disable_user')) ?>">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="disable">
+                        <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                        <input type="text" name="reason" maxlength="255" placeholder="<?= e(t('reason_optional')) ?>">
+                        <button type="submit" class="btn btn-warn"><?= e(t('disable_user')) ?></button>
+                    </form>
+                <?php else: ?>
+                    <form method="post" class="form-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="enable">
+                        <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                        <button type="submit" class="btn"><?= e(t('enable_user')) ?></button>
+                    </form>
+                <?php endif; ?>
+            <?php endif; ?>
+
+            <?php if ($target['auth_source'] === 'local'): ?>
+                <form method="post" class="form-inline">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="reset_password">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <input type="password" name="password" minlength="12" placeholder="<?= e(t('new_password')) ?>" autocomplete="new-password" required>
+                    <button type="submit" class="btn btn-ghost"><?= e(t('reset_password')) ?></button>
+                </form>
+                <form method="post" data-confirm="<?= e(t('confirm_reset_mfa')) ?>">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="reset_mfa">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <button type="submit" class="btn btn-ghost"><?= e(t('reset_mfa')) ?></button>
+                </form>
+            <?php endif; ?>
+
+            <?php if (!$isSelf): ?>
+                <form method="post" data-confirm="<?= e(t('confirm_delete_user')) ?>">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="delete">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <button type="submit" class="btn btn-danger"><?= e(t('delete_user')) ?></button>
+                </form>
+            <?php endif; ?>
+        </section>
+    </div>
+
+    <section class="card">
+        <h2><?= e(t('devices')) ?></h2>
+        <?php if ($devices === []): ?>
+            <p class="muted"><?= e(t('no_devices_admin')) ?></p>
+        <?php else: ?>
+            <table class="table">
+                <thead>
+                <tr>
+                    <th><?= e(t('name')) ?></th>
+                    <th><?= e(t('network')) ?></th>
+                    <th>IP</th>
+                    <th><?= e(t('last_handshake')) ?></th>
+                    <th><?= e(t('traffic')) ?></th>
+                    <th><?= e(t('status')) ?></th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody>
+                <?php foreach ($devices as $device): ?>
+                    <tr>
+                        <td><?= e($device['name']) ?></td>
+                        <td>
+                            <?= e($device['network_name']) ?>
+                            <?php if (!in_array((int) $device['network_id'], $allowedNetworkIds, true)): ?>
+                                <br><span class="badge badge-warn"><?= e(t('network_no_longer_allowed')) ?></span>
+                            <?php endif; ?>
+                        </td>
+                        <td class="mono"><?= e($device['ip_address']) ?></td>
+                        <td><?= e(time_ago($device['last_handshake_at'])) ?><br><span class="small muted"><?= e($device['last_endpoint']) ?></span></td>
+                        <td class="small">↓ <?= e(format_bytes((int) $device['rx_bytes'])) ?> ↑ <?= e(format_bytes((int) $device['tx_bytes'])) ?></td>
+                        <td>
+                            <span class="badge <?= (int) $device['enabled'] === 1 ? 'badge-ok' : 'badge-warn' ?>">
+                                <?= e((int) $device['enabled'] === 1 ? t('active') : t('disabled')) ?>
+                            </span>
+                        </td>
+                        <td class="right nowrap">
+                            <form method="post" class="inline">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="device_toggle">
+                                <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                                <input type="hidden" name="device_id" value="<?= (int) $device['id'] ?>">
+                                <button type="submit" class="btn btn-small btn-ghost"><?= e((int) $device['enabled'] === 1 ? t('disable') : t('enable')) ?></button>
+                            </form>
+                            <form method="post" class="inline" data-confirm="<?= e(t('confirm_device_delete')) ?>">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="device_delete">
+                                <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                                <input type="hidden" name="device_id" value="<?= (int) $device['id'] ?>">
+                                <button type="submit" class="btn btn-small btn-danger"><?= e(t('delete')) ?></button>
+                            </form>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        <?php endif; ?>
+    </section>
+    <?php
+    render_footer();
+    exit;
+}
+
+$search = get_str('q', 100);
+$params = [];
+$where = '';
+
+if ($search !== '') {
+    $where = 'WHERE u.username LIKE ? OR u.display_name LIKE ? OR u.email LIKE ?';
+    $like = '%' . $search . '%';
+    $params = [$like, $like, $like];
+}
+
+$users = db_all(
+    'SELECT u.*, (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count, '
+    . '(SELECT MAX(d.last_handshake_at) FROM devices d WHERE d.user_id = u.id) AS last_handshake '
+    . 'FROM users u ' . $where . ' ORDER BY u.display_name, u.username LIMIT 500',
+    $params
+);
+
+render_header(t('nav_users'));
+?>
+<div class="page-head">
+    <h1><?= e(t('nav_users')) ?></h1>
+    <button type="button" class="btn btn-primary" data-toggle="#new-user"><?= e(t('new_local_user')) ?></button>
+</div>
+
+<section class="card hidden" id="new-user">
+    <h2><?= e(t('new_local_user')) ?></h2>
+    <form method="post" class="form grid-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="create_local">
+        <label><?= e(t('username')) ?><input type="text" name="username" required maxlength="100"></label>
+        <label><?= e(t('name')) ?><input type="text" name="display_name" maxlength="255"></label>
+        <label><?= e(t('email')) ?><input type="email" name="email" maxlength="255"></label>
+        <label><?= e(t('password')) ?><input type="password" name="password" required minlength="12" autocomplete="new-password"></label>
+        <label><?= e(t('role')) ?>
+            <select name="role">
+                <option value="user"><?= e(t('role_user')) ?></option>
+                <option value="admin"><?= e(t('role_admin')) ?></option>
+            </select>
+        </label>
+        <label><?= e(t('profile')) ?>
+            <select name="profile_id">
+                <option value=""><?= e(t('profile_auto')) ?></option>
+                <?php foreach ($profiles as $profile): ?>
+                    <option value="<?= (int) $profile['id'] ?>"><?= e($profile['name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </label>
+        <div><button type="submit" class="btn btn-primary"><?= e(t('create')) ?></button></div>
+    </form>
+</section>
+
+<form method="get" class="form-inline search">
+    <input type="search" name="q" value="<?= e($search) ?>" placeholder="<?= e(t('search')) ?>">
+    <button type="submit" class="btn btn-ghost"><?= e(t('search')) ?></button>
+</form>
+
+<div class="card">
+    <table class="table">
+        <thead>
+        <tr>
+            <th><?= e(t('name')) ?></th>
+            <th><?= e(t('account_type')) ?></th>
+            <th><?= e(t('role')) ?></th>
+            <th><?= e(t('devices')) ?></th>
+            <th><?= e(t('last_handshake')) ?></th>
+            <th><?= e(t('status')) ?></th>
+        </tr>
+        </thead>
+        <tbody>
+        <?php foreach ($users as $row): ?>
+            <tr>
+                <td>
+                    <a href="<?= e(url('admin/users.php?id=' . (int) $row['id'])) ?>"><?= e($row['display_name'] ?: $row['username']) ?></a>
+                    <div class="small muted"><?= e($row['username']) ?></div>
+                </td>
+                <td><?= e($row['auth_source'] === 'local' ? t('local_account') : 'M365') ?></td>
+                <td><?= e($row['role'] === 'admin' ? t('role_admin') : t('role_user')) ?></td>
+                <td><?= (int) $row['device_count'] ?></td>
+                <td><?= e(time_ago($row['last_handshake'])) ?></td>
+                <td>
+                    <span class="badge <?= $row['status'] === 'active' ? 'badge-ok' : 'badge-warn' ?>">
+                        <?= e($row['status'] === 'active' ? t('active') : t('disabled')) ?>
+                    </span>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+</div>
+<?php
+render_footer();

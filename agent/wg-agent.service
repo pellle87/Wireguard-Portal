@@ -1,0 +1,13 @@
+[Unit]
+Description=WG Portal agent (WireGuard peer sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/wg-agent.sh run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

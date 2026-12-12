@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Signed release package
+    runs-on: ubuntu-latest
+    # Debian trixie ships OpenSSL 3.5, needed for ML-DSA-65.
+    container: debian:trixie
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git openssl zip unzip ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$VERSION" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match VERSION $VERSION" >&2
+            exit 1
+          fi
+
+      - name: Build package
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          mkdir -p dist
+          git archive --format=zip --prefix=Wireguard-Portal/ -o "dist/Wireguard-Portal-$VERSION.zip" HEAD
+          unzip -l "dist/Wireguard-Portal-$VERSION.zip" | tail -n 1
+
+      - name: Sign package (Ed25519 + ML-DSA-65)
+        env:
+          SIGN_ED25519: ${{ secrets.WGPORTAL_SIGN_ED25519 }}
+          SIGN_MLDSA: ${{ secrets.WGPORTAL_SIGN_MLDSA }}
+        run: |
+          set -eu
+          VERSION="${{ steps.version.outputs.version }}"
+          ZIP="dist/Wireguard-Portal-$VERSION.zip"
+
+          if [ -z "$SIGN_ED25519" ] || [ -z "$SIGN_MLDSA" ]; then
+            echo "Signing secrets WGPORTAL_SIGN_ED25519 / WGPORTAL_SIGN_MLDSA are missing" >&2
+            exit 1
+          fi
+
+          umask 077
+          KEYDIR="$(mktemp -d)"
+          printf '%s\n' "$SIGN_ED25519" > "$KEYDIR/ed25519.pem"
+          printf '%s\n' "$SIGN_MLDSA" > "$KEYDIR/mldsa65.pem"
+
+          openssl pkeyutl -sign -rawin -inkey "$KEYDIR/ed25519.pem" -in "$ZIP" -out "$ZIP.ed25519.sig"
+          openssl pkeyutl -sign -rawin -inkey "$KEYDIR/mldsa65.pem" -in "$ZIP" -out "$ZIP.mldsa65.sig"
+          rm -rf "$KEYDIR"
+
+          # Verify against the public keys shipped in the repository.
+          openssl pkeyutl -verify -rawin -pubin -inkey keys/ed25519.pub.pem -in "$ZIP" -sigfile "$ZIP.ed25519.sig"
+          openssl pkeyutl -verify -rawin -pubin -inkey keys/mldsa65.pub.pem -in "$ZIP" -sigfile "$ZIP.mldsa65.sig"
+
+          cd dist
+          sha256sum * > SHA256SUMS
+
+      - name: Release notes from CHANGELOG
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          awk -v v="$VERSION" '
+            $0 ~ "^## " v "( |$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+
+          if [ ! -s release-notes.md ]; then
+            echo "Release $VERSION" > release-notes.md
+          fi
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Wireguard-Portal ${{ steps.version.outputs.version }}
+          body_path: release-notes.md
+          files: dist/*
+
+  docker:
+    name: Docker image
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/pellle87/wireguard-portal:${{ needs.release.outputs.version }}
+            ghcr.io/pellle87/wireguard-portal:latest

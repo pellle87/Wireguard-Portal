@@ -1,0 +1,8 @@
+# /etc/wgportal-agent.conf  (chmod 600)
+PORTAL_URL=https://vpn.example.com
+AGENT_TOKEN=paste-token-from-admin-settings
+WG_IF=wg0
+INTERVAL=30
+ENABLE_NAT=1
+WAN_IF=
+CURL_EXTRA=

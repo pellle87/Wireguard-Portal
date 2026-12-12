@@ -1,0 +1,219 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__) . '/src/bootstrap.php';
+
+$user = require_login();
+$isLocal = $user['auth_source'] === 'local';
+
+if (is_post()) {
+    csrf_check();
+    $action = post_str('action', 50);
+
+    if ($action === 'language') {
+        $lang = post_str('lang', 5);
+        $value = in_array($lang, SUPPORTED_LANGS, true) ? $lang : null;
+        db_exec('UPDATE users SET lang = ? WHERE id = ?', [$value, $user['id']]);
+        redirect('profile.php');
+    }
+
+    if ($isLocal && $action === 'password') {
+        $current = (string) ($_POST['current_password'] ?? '');
+        $new = (string) ($_POST['new_password'] ?? '');
+        $confirm = (string) ($_POST['new_password_confirm'] ?? '');
+
+        if (verify_local_password($user['username'], $current) === null) {
+            flash('error', t('invalid_credentials'));
+        } elseif (!password_is_strong_enough($new)) {
+            flash('error', t('password_too_short'));
+        } elseif (!hash_equals($new, $confirm)) {
+            flash('error', t('password_mismatch'));
+        } else {
+            db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [hash_password($new), $user['id']]);
+            audit('password_changed', '', (int) $user['id']);
+            flash('success', t('password_changed'));
+        }
+
+        redirect('profile.php');
+    }
+
+    if ($isLocal && $action === 'totp_start') {
+        $_SESSION['totp_pending'] = totp_generate_secret();
+        redirect('profile.php#totp');
+    }
+
+    if ($isLocal && $action === 'totp_confirm') {
+        $secret = (string) ($_SESSION['totp_pending'] ?? '');
+        $step = $secret !== '' ? totp_verify($secret, post_str('code', 10)) : null;
+
+        if ($step === null) {
+            flash('error', t('invalid_code'));
+        } else {
+            db_exec(
+                'UPDATE users SET totp_secret_enc = ?, totp_enabled = 1, totp_last_step = ? WHERE id = ?',
+                [encrypt_secret($secret), $step, $user['id']]
+            );
+            unset($_SESSION['totp_pending']);
+            $_SESSION['mfa_setup_required'] = false;
+            audit('totp_enabled', '', (int) $user['id']);
+            flash('success', t('totp_enabled_msg'));
+        }
+
+        redirect('profile.php#totp');
+    }
+
+    if ($isLocal && $action === 'totp_disable') {
+        if (verify_local_password($user['username'], (string) ($_POST['current_password'] ?? '')) === null) {
+            flash('error', t('invalid_credentials'));
+        } else {
+            db_exec('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$user['id']]);
+            audit('totp_disabled', '', (int) $user['id']);
+            flash('success', t('totp_disabled_msg'));
+        }
+
+        redirect('profile.php#totp');
+    }
+
+    if ($isLocal && $action === 'passkey_delete') {
+        $deleted = db_exec('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', [post_int('id'), $user['id']]);
+
+        if ($deleted > 0) {
+            audit('passkey_removed', 'id=' . post_int('id'), (int) $user['id']);
+            flash('success', t('passkey_removed'));
+        }
+
+        redirect('profile.php#passkeys');
+    }
+
+    redirect('profile.php');
+}
+
+$passkeys = db_all('SELECT * FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at', [$user['id']]);
+$totpPending = $_SESSION['totp_pending'] ?? null;
+$totpQr = $totpPending !== null ? qr_data_uri(totp_uri($totpPending, $user['username'])) : null;
+
+render_header(t('nav_profile'));
+?>
+<h1><?= e(t('nav_profile')) ?></h1>
+
+<?php if (!empty($_SESSION['mfa_setup_required'])): ?>
+    <div class="alert alert-warning"><?= e(t('mfa_setup_required')) ?></div>
+<?php endif; ?>
+
+<div class="grid-2">
+    <section class="card">
+        <h2><?= e(t('account')) ?></h2>
+        <dl class="kv">
+            <dt><?= e(t('username')) ?></dt><dd><?= e($user['username']) ?></dd>
+            <dt><?= e(t('name')) ?></dt><dd><?= e($user['display_name']) ?></dd>
+            <dt><?= e(t('account_type')) ?></dt><dd><?= e($isLocal ? t('local_account') : 'Microsoft 365') ?></dd>
+            <dt><?= e(t('profile')) ?></dt><dd><?= e(effective_profile($user)['name'] ?? '–') ?></dd>
+        </dl>
+        <form method="post" class="form-inline">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="language">
+            <label><?= e(t('language')) ?>
+                <select name="lang" data-autosubmit>
+                    <option value=""><?= e(t('lang_default')) ?></option>
+                    <option value="sv" <?= $user['lang'] === 'sv' ? 'selected' : '' ?>>Svenska</option>
+                    <option value="en" <?= $user['lang'] === 'en' ? 'selected' : '' ?>>English</option>
+                </select>
+            </label>
+        </form>
+    </section>
+
+    <?php if ($isLocal): ?>
+        <section class="card">
+            <h2><?= e(t('change_password')) ?></h2>
+            <form method="post" class="form">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="password">
+                <label><?= e(t('current_password')) ?>
+                    <input type="password" name="current_password" required autocomplete="current-password">
+                </label>
+                <label><?= e(t('new_password')) ?>
+                    <input type="password" name="new_password" required minlength="12" autocomplete="new-password">
+                </label>
+                <label><?= e(t('password_confirm')) ?>
+                    <input type="password" name="new_password_confirm" required minlength="12" autocomplete="new-password">
+                </label>
+                <button type="submit" class="btn"><?= e(t('save')) ?></button>
+            </form>
+        </section>
+    <?php endif; ?>
+</div>
+
+<?php if ($isLocal): ?>
+    <div class="grid-2">
+        <section class="card" id="totp">
+            <h2><?= e(t('totp_title')) ?></h2>
+            <?php if ((int) $user['totp_enabled'] === 1): ?>
+                <p><span class="badge badge-ok"><?= e(t('enabled')) ?></span></p>
+                <form method="post" class="form" data-confirm="<?= e(t('confirm_totp_disable')) ?>">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="totp_disable">
+                    <label><?= e(t('current_password')) ?>
+                        <input type="password" name="current_password" required autocomplete="current-password">
+                    </label>
+                    <button type="submit" class="btn btn-danger"><?= e(t('disable')) ?></button>
+                </form>
+            <?php elseif ($totpPending !== null): ?>
+                <p><?= e(t('totp_scan')) ?></p>
+                <?php if ($totpQr !== null): ?>
+                    <img class="qr qr-small" src="<?= e($totpQr) ?>" alt="QR">
+                <?php endif; ?>
+                <p class="mono small"><?= e(chunk_split($totpPending, 4, ' ')) ?></p>
+                <form method="post" class="form-inline">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="totp_confirm">
+                    <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required>
+                    <button type="submit" class="btn btn-primary"><?= e(t('verify')) ?></button>
+                </form>
+            <?php else: ?>
+                <p class="muted"><?= e(t('totp_intro')) ?></p>
+                <form method="post">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="totp_start">
+                    <button type="submit" class="btn"><?= e(t('enable')) ?></button>
+                </form>
+            <?php endif; ?>
+        </section>
+
+        <section class="card" id="passkeys">
+            <h2><?= e(t('passkeys')) ?></h2>
+            <?php if ($passkeys === []): ?>
+                <p class="muted"><?= e(t('passkeys_none')) ?></p>
+            <?php else: ?>
+                <table class="table">
+                    <tbody>
+                    <?php foreach ($passkeys as $passkey): ?>
+                        <tr>
+                            <td><?= e($passkey['name']) ?></td>
+                            <td class="muted small"><?= e(t('last_used')) ?>: <?= e(time_ago($passkey['last_used_at'])) ?></td>
+                            <td class="right">
+                                <form method="post" data-confirm="<?= e(t('confirm_delete')) ?>">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="passkey_delete">
+                                    <input type="hidden" name="id" value="<?= (int) $passkey['id'] ?>">
+                                    <button type="submit" class="btn btn-small btn-danger"><?= e(t('delete')) ?></button>
+                                </form>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            <?php endif; ?>
+            <div class="form-inline">
+                <input type="text" id="passkey-name" maxlength="100" placeholder="<?= e(t('passkey_name_placeholder')) ?>">
+                <button type="button" class="btn" id="passkey-register"
+                        data-error="<?= e(t('passkey_failed')) ?>" data-unsupported="<?= e(t('passkey_unsupported')) ?>">
+                    <?= e(t('passkey_add')) ?>
+                </button>
+            </div>
+            <div class="alert alert-error hidden" id="passkey-register-error"></div>
+        </section>
+    </div>
+    <script src="<?= e(asset('webauthn.js')) ?>"></script>
+<?php endif; ?>
+<?php
+render_footer();

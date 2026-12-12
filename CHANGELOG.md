@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.02 – 2026-12-12
+
+- **Multiple tunnel networks** (e.g. Clients, Mobiles, Management). Each network has its own address pool, client routes (split/full tunnel), DNS, keepalive and NAT setting. All networks share one WireGuard interface and port.
+- **Firewall per network**: ordered allow/block rules (destination, protocol, ports) and a default action. The agent enforces them with its own iptables chains (`WGPORTAL-FWD`, `WGPORTAL-IN`, `WGPORTAL-NAT`), loaded atomically, and fails closed.
+- Access profiles now choose which networks a group may use, plus a default network for the first device. Users pick the network when creating a device. Devices in a network that is no longer allowed are switched off on the server.
+- **Signed releases**: packages are signed with Ed25519 and ML-DSA-65. The GitHub workflow builds the zip, signs it, publishes the release and pushes the Docker image to GHCR.
+- **In-app updates**: Admin → Update checks GitHub, verifies both signatures and installs the new version (manual installs). Docker installs are told to pull the new image.
+- The agent manages interface addresses, firewall and NAT itself; `PostUp` rules are no longer used. A server key from 0.01 is reused.
+- Security hardening: the setup page is locked permanently after first use, Graph paging links are restricted to graph.microsoft.com, email validation was added, and PHP errors are never displayed.
+- Fixed menu highlighting and added a favicon placeholder.
+- README with installation guide, compose examples and screenshots.
+
+## 0.01 – 2026-12-12
+
+Initial version.
+
+- Self-service portal: users list their VPN devices, download the `.conf` file or scan a QR code, and add, rename or delete devices.
+- The first VPN connection is created automatically on first login.
+- Sign-in with Microsoft 365 / Entra ID (OIDC + PKCE, ID token signature verification). Access is limited to one access group, and an optional admin group grants the administrator role.
+- Local accounts with password, TOTP and passkeys (WebAuthn, ES256/RS256). Admins can optionally require MFA. A break-glass admin login is available when local sign-in is disabled.
+- Access profiles (split/full tunnel, networks, DNS, max devices, keepalive), mapped to Entra groups or set per user.
+- Entra sync that removes users who are disabled, deleted or out of the access group, and refreshes roles and profiles. Includes a safety stop on empty group results.
+- Admin pages: overview, users (disable, enable, delete, reset password/MFA, device control), profiles, settings and audit log.
+- `wg-agent.sh` for same-host or remote WireGuard servers: pull-based peer sync via `wg syncconf`, strict peer validation and handshake/traffic reporting.
+- Docker image with an optional built-in agent, plus compose examples.
+- Swedish and English UI.

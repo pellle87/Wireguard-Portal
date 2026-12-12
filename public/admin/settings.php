@@ -1,0 +1,216 @@
+<?php
+declare(strict_types=1);
+
+require dirname(__DIR__, 2) . '/src/bootstrap.php';
+
+$admin = require_admin();
+
+if (is_post()) {
+    csrf_check();
+    $section = post_str('section', 20);
+    $errors = [];
+
+    if ($section === 'general') {
+        setting_set('app_name', post_str('app_name', 100) ?: 'WG Portal');
+        setting_set('default_lang', in_array(post_str('default_lang'), SUPPORTED_LANGS, true) ? post_str('default_lang') : 'sv');
+        setting_set('local_login_enabled', isset($_POST['local_login_enabled']) ? '1' : '0');
+        setting_set('local_require_mfa', isset($_POST['local_require_mfa']) ? '1' : '0');
+    }
+
+    if ($section === 'wireguard') {
+        $host = post_str('wg_endpoint_host', 255);
+        $port = post_int('wg_listen_port');
+        $mtu = post_str('wg_mtu', 5);
+        $manualKey = post_str('wg_server_pubkey_manual', 44);
+
+        $validHost = filter_var($host, FILTER_VALIDATE_IP)
+            || preg_match('/^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/', $host);
+
+        if ($host !== '' && !$validHost) {
+            $errors[] = t('invalid_host');
+        }
+
+        if ($port < 1 || $port > 65535) {
+            $errors[] = t('invalid_port');
+        }
+
+        if ($mtu !== '' && (!ctype_digit($mtu) || (int) $mtu < 1280 || (int) $mtu > 1500)) {
+            $errors[] = t('invalid_mtu');
+        }
+
+        if ($manualKey !== '' && !wg_valid_key($manualKey)) {
+            $errors[] = t('invalid_key');
+        }
+
+        if ($errors === []) {
+            setting_set('wg_endpoint_host', $host);
+            setting_set('wg_listen_port', (string) $port);
+            setting_set('wg_mtu', $mtu);
+            setting_set('wg_server_pubkey_manual', $manualKey);
+        }
+    }
+
+    if ($section === 'entra') {
+        $tenant = strtolower(post_str('entra_tenant_id', 36));
+        $client = strtolower(post_str('entra_client_id', 36));
+        $access = strtolower(post_str('entra_access_group_id', 36));
+        $adminGroup = strtolower(post_str('entra_admin_group_id', 36));
+        $secret = (string) ($_POST['entra_client_secret'] ?? '');
+
+        foreach ([$tenant, $client, $access] as $guid) {
+            if ($guid !== '' && !is_guid($guid)) {
+                $errors[] = t('invalid_guid');
+                break;
+            }
+        }
+
+        if ($adminGroup !== '' && !is_guid($adminGroup)) {
+            $errors[] = t('invalid_guid');
+        }
+
+        if ($errors === []) {
+            setting_set('entra_enabled', isset($_POST['entra_enabled']) ? '1' : '0');
+            setting_set('entra_tenant_id', $tenant);
+            setting_set('entra_client_id', $client);
+            setting_set('entra_access_group_id', $access);
+            setting_set('entra_admin_group_id', $adminGroup);
+            setting_set('entra_sync_minutes', (string) max(1, min(1440, post_int('entra_sync_minutes'))));
+            setting_set('entra_button_label', post_str('entra_button_label', 100) ?: 'Microsoft 365');
+
+            if ($secret !== '') {
+                setting_set('entra_client_secret', $secret, true);
+            }
+        }
+    }
+
+    if ($section === 'entra_test') {
+        try {
+            $members = entra_group_users(setting('entra_access_group_id'));
+            flash('success', t('entra_test_ok', ['n' => count($members)]));
+        } catch (Throwable $e) {
+            flash('error', t('entra_test_failed') . ': ' . $e->getMessage());
+        }
+
+        redirect('admin/settings.php#entra');
+    }
+
+    if ($section === 'agent_token') {
+        $token = random_token(32);
+        setting_set('agent_token_hash', hash('sha256', $token));
+        $_SESSION['new_agent_token'] = $token;
+        audit('agent_token_generated', '');
+        redirect('admin/settings.php#agent');
+    }
+
+    if ($errors !== []) {
+        flash('error', implode(' ', array_unique($errors)));
+    } else {
+        audit('settings_saved', $section);
+        flash('success', t('saved'));
+    }
+
+    redirect('admin/settings.php#' . $section);
+}
+
+$newToken = $_SESSION['new_agent_token'] ?? null;
+unset($_SESSION['new_agent_token']);
+
+render_header(t('nav_settings'));
+?>
+<h1><?= e(t('nav_settings')) ?></h1>
+
+<section class="card" id="general">
+    <h2><?= e(t('settings_general')) ?></h2>
+    <form method="post" class="form grid-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="general">
+        <label><?= e(t('app_name')) ?><input type="text" name="app_name" maxlength="100" value="<?= e(setting('app_name')) ?>"></label>
+        <label><?= e(t('default_language')) ?>
+            <select name="default_lang">
+                <option value="sv" <?= setting('default_lang') === 'sv' ? 'selected' : '' ?>>Svenska</option>
+                <option value="en" <?= setting('default_lang') === 'en' ? 'selected' : '' ?>>English</option>
+            </select>
+        </label>
+        <label class="check"><input type="checkbox" name="local_login_enabled" value="1" <?= setting_bool('local_login_enabled') ? 'checked' : '' ?>> <?= e(t('local_login_enabled')) ?></label>
+        <label class="check"><input type="checkbox" name="local_require_mfa" value="1" <?= setting_bool('local_require_mfa') ? 'checked' : '' ?>> <?= e(t('local_require_mfa')) ?></label>
+        <p class="hint full"><?= e(t('local_login_hint')) ?></p>
+        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+    </form>
+</section>
+
+<section class="card" id="wireguard">
+    <h2>WireGuard</h2>
+    <form method="post" class="form grid-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="wireguard">
+        <label><?= e(t('endpoint_host')) ?>
+            <input type="text" name="wg_endpoint_host" maxlength="255" placeholder="vpn.example.com" value="<?= e(setting('wg_endpoint_host')) ?>">
+            <span class="hint"><?= e(t('endpoint_host_hint')) ?></span>
+        </label>
+        <label><?= e(t('listen_port')) ?><input type="number" name="wg_listen_port" min="1" max="65535" value="<?= e(setting('wg_listen_port')) ?>"></label>
+        <label><?= e(t('mtu')) ?><input type="text" name="wg_mtu" placeholder="1420" value="<?= e(setting('wg_mtu')) ?>"></label>
+        <label><?= e(t('server_pubkey_manual')) ?>
+            <input type="text" name="wg_server_pubkey_manual" maxlength="44" value="<?= e(setting('wg_server_pubkey_manual')) ?>">
+            <span class="hint"><?= e(t('server_pubkey_hint')) ?> <?= e(setting('wg_server_pubkey') ?: '–') ?></span>
+        </label>
+        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+    </form>
+</section>
+
+<section class="card" id="agent">
+    <h2><?= e(t('agent')) ?></h2>
+    <p class="muted"><?= e(t('agent_intro')) ?></p>
+    <?php if ($newToken !== null): ?>
+        <div class="alert alert-success">
+            <?= e(t('agent_token_once')) ?>
+            <pre class="config" id="agent-token"><?= e($newToken) ?></pre>
+            <button type="button" class="btn btn-small" data-copy="#agent-token" data-copied="<?= e(t('copied')) ?>"><?= e(t('copy')) ?></button>
+        </div>
+    <?php endif; ?>
+    <dl class="kv">
+        <dt><?= e(t('portal_url_for_agent')) ?></dt><dd class="mono"><?= e(config()['base_url']) ?></dd>
+        <dt><?= e(t('token')) ?></dt><dd><?= e(setting('agent_token_hash') !== '' ? t('token_set') : t('token_not_set')) ?></dd>
+        <dt><?= e(t('local_agent')) ?></dt><dd><?= e(!empty(config()['local_agent_token']) ? t('local_agent_on') : t('local_agent_off')) ?></dd>
+    </dl>
+    <form method="post" data-confirm="<?= e(t('confirm_new_token')) ?>">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="agent_token">
+        <button type="submit" class="btn"><?= e(t('generate_token')) ?></button>
+    </form>
+</section>
+
+<section class="card" id="entra">
+    <h2>Microsoft 365 / Entra ID</h2>
+    <p class="muted"><?= e(t('entra_intro')) ?></p>
+    <dl class="kv">
+        <dt><?= e(t('redirect_uri')) ?></dt><dd class="mono small"><?= e(entra_redirect_uri()) ?></dd>
+        <dt><?= e(t('permissions')) ?></dt><dd class="mono small">User.Read.All, GroupMember.Read.All (Application)</dd>
+    </dl>
+    <form method="post" class="form grid-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="entra">
+        <label class="check full"><input type="checkbox" name="entra_enabled" value="1" <?= setting_bool('entra_enabled') ? 'checked' : '' ?>> <?= e(t('entra_enabled')) ?></label>
+        <label><?= e(t('tenant_id')) ?><input type="text" name="entra_tenant_id" maxlength="36" value="<?= e(setting('entra_tenant_id')) ?>"></label>
+        <label><?= e(t('client_id')) ?><input type="text" name="entra_client_id" maxlength="36" value="<?= e(setting('entra_client_id')) ?>"></label>
+        <label><?= e(t('client_secret')) ?>
+            <input type="password" name="entra_client_secret" autocomplete="off" placeholder="<?= e(setting('entra_client_secret') !== '' ? t('secret_keep') : '') ?>">
+        </label>
+        <label><?= e(t('access_group')) ?>
+            <input type="text" name="entra_access_group_id" maxlength="36" value="<?= e(setting('entra_access_group_id')) ?>">
+            <span class="hint"><?= e(t('access_group_hint')) ?></span>
+        </label>
+        <label><?= e(t('admin_group')) ?><input type="text" name="entra_admin_group_id" maxlength="36" value="<?= e(setting('entra_admin_group_id')) ?>"></label>
+        <label><?= e(t('sync_minutes')) ?><input type="number" name="entra_sync_minutes" min="1" max="1440" value="<?= e(setting('entra_sync_minutes')) ?>"></label>
+        <label><?= e(t('button_label')) ?><input type="text" name="entra_button_label" maxlength="100" value="<?= e(setting('entra_button_label')) ?>"></label>
+        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+    </form>
+    <?php if (entra_enabled()): ?>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="section" value="entra_test">
+            <button type="submit" class="btn btn-ghost"><?= e(t('entra_test')) ?></button>
+        </form>
+    <?php endif; ?>
+</section>
+<?php
+render_footer();

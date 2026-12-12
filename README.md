@@ -1,2 +1,359 @@
 # Wireguard-Portal
-Portal for wireguard
+
+Self-service WireGuard VPN portal with Microsoft 365 (Entra ID) sign-in, local accounts, multiple tunnel networks and a per-network firewall.
+
+Users sign in, and their first VPN connection is created automatically. They can then download the configuration file or scan a QR code with the WireGuard mobile app. Administrators manage tunnel networks, firewall rules and access profiles, and can disable users. Accounts that are disabled or deleted in Microsoft 365 are removed from the portal automatically.
+
+![My devices](docs/screenshots/my-devices.png)
+
+## Contents
+
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [How it works](#how-it-works)
+- [Installation](#installation)
+  - [Docker: all-in-one](#docker-all-in-one-portal--wireguard-on-the-same-host)
+  - [Docker: portal only + separate WireGuard host](#docker-portal-only--separate-wireguard-host)
+  - [Manual installation](#manual-installation-without-docker)
+  - [Installing the agent](#installing-the-agent-on-a-wireguard-host)
+- [First-time setup](#first-time-setup)
+- [Microsoft 365 / Entra ID](#microsoft-365--entra-id)
+- [Networks, firewall and profiles](#networks-firewall-and-profiles)
+- [Updates](#updates)
+- [Security](#security)
+- [License](#license)
+
+## Features
+
+- **Sign-in**
+  - Microsoft 365 / Entra ID (OpenID Connect with PKCE and a verified ID token signature). Access is limited to one group, for example a group synced from on-prem Active Directory.
+  - Local accounts with password, password + TOTP, or passkey (WebAuthn). The portal can also run with local accounts only.
+- **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
+- **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
+- **Firewall per network**: ordered allow/block rules (destination, protocol, ports) plus a default action. The agent enforces them with iptables on the WireGuard host.
+- **Access profiles**: a profile sets which networks a group may use and how many devices each user may have. Profiles map to Entra groups, so you can for example give only the IT group the Management network.
+- **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
+- **Admin**: overview, users (disable, enable, delete, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
+- **WireGuard on the same host or a separate host**: the same agent script runs inside the Docker container or on any Linux server.
+- **Signed releases and in-app updates**: release packages are signed with **Ed25519 and ML-DSA-65** (post-quantum). The admin UI shows when a new version is available and installs it after verifying both signatures.
+- No OS cron jobs are needed. Swedish and English UI.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Sign in](docs/screenshots/login.png) | ![QR code](docs/screenshots/device-qr.png) |
+| Sign in with Microsoft 365, password or passkey | Configuration as QR code or `.conf` file |
+| ![Admin overview](docs/screenshots/admin-overview.png) | ![Users](docs/screenshots/admin-users.png) |
+| Admin overview | Users |
+| ![Networks and firewall](docs/screenshots/admin-network-firewall.png) | ![Access profiles](docs/screenshots/admin-profiles.png) |
+| Network with firewall rules | Access profile mapped to an Entra group |
+
+## How it works
+
+```
+                        ┌──────────────────────────────┐
+ Browser ──HTTPS──────> │ Wireguard-Portal (PHP)       │ ──> Microsoft Graph (sync)
+                        │ MariaDB                      │
+                        └──────────────▲───────────────┘
+                                       │ HTTPS poll (token)
+                        ┌──────────────┴───────────────┐
+ WireGuard clients ───> │ wg-agent.sh → wg0 + iptables │
+     UDP 51820          │ (same container or own host) │
+                        └──────────────────────────────┘
+```
+
+The **agent** connects out to the portal every 30 seconds, so the WireGuard host needs no inbound management port. Each run, the agent:
+
+1. fetches the interface addresses (one per tunnel network) and the listen port
+2. fetches the firewall rules and loads them atomically into its own chains (`WGPORTAL-FWD`, `WGPORTAL-IN`, `WGPORTAL-NAT`)
+3. fetches the peer list and applies it with `wg syncconf` (existing tunnels are not interrupted)
+4. reports handshakes and traffic back to the portal
+
+The agent checks everything it receives strictly before applying it. A compromised portal therefore cannot run commands on the WireGuard host or give a peer more than its own `/32`. The firewall fails closed: the tunnel is never brought up before the rules have been loaded.
+
+## Installation
+
+Requirements for the WireGuard host: Linux with the WireGuard kernel module (included in all current kernels) and UDP port 51820 open from the internet.
+
+### Docker: all-in-one (portal + WireGuard on the same host)
+
+1. Create a folder with these two files.
+
+   `docker-compose.yml`:
+
+   ```yaml
+   services:
+     wireguard-portal:
+       image: ghcr.io/pellle87/wireguard-portal:latest
+       restart: unless-stopped
+       depends_on:
+         - db
+       cap_add:
+         - NET_ADMIN
+       sysctls:
+         - net.ipv4.ip_forward=1
+         - net.ipv4.conf.all.src_valid_mark=1
+       ports:
+         - "8080:80"           # web UI – put a TLS reverse proxy in front
+         - "51820:51820/udp"   # WireGuard
+       environment:
+         TZ: Europe/Stockholm
+         WGPORTAL_DB_HOST: db
+         WGPORTAL_DB_NAME: wgportal
+         WGPORTAL_DB_USER: wgportal
+         WGPORTAL_DB_PASS: ${DB_PASSWORD}
+         WGPORTAL_APP_KEY: ${APP_KEY}
+         WGPORTAL_BASE_URL: https://vpn.example.com
+         WGPORTAL_TRUSTED_PROXIES: ""          # IP of your reverse proxy
+         WGPORTAL_LOCAL_AGENT: "1"
+         WGPORTAL_LOCAL_AGENT_TOKEN: ${LOCAL_AGENT_TOKEN}
+       volumes:
+         - wireguard:/etc/wireguard
+         - agent-state:/var/lib/wgportal-agent
+
+     db:
+       image: mariadb:11
+       restart: unless-stopped
+       environment:
+         MARIADB_DATABASE: wgportal
+         MARIADB_USER: wgportal
+         MARIADB_PASSWORD: ${DB_PASSWORD}
+         MARIADB_RANDOM_ROOT_PASSWORD: "1"
+       volumes:
+         - db:/var/lib/mysql
+
+   volumes:
+     wireguard:
+     agent-state:
+     db:
+   ```
+
+   `.env`:
+
+   ```bash
+   DB_PASSWORD=<a long random password>
+   APP_KEY=<output of the command below>
+   LOCAL_AGENT_TOKEN=<random string, at least 20 characters>
+   ```
+
+   To generate values, run:
+
+   ```bash
+   echo "APP_KEY=base64:$(openssl rand -base64 32)"
+   echo "LOCAL_AGENT_TOKEN=$(openssl rand -hex 24)"
+   ```
+
+2. Start the stack:
+
+   ```bash
+   docker compose up -d
+   ```
+
+3. Point your reverse proxy (e.g. Nginx Proxy Manager) at port 8080 with HTTPS, then open `WGPORTAL_BASE_URL`. Continue with [First-time setup](#first-time-setup).
+
+> **Never change `APP_KEY` after installation.** It encrypts the client keys and other secrets.
+
+### Docker: portal only + separate WireGuard host
+
+Use this when WireGuard should run on its own server, for example in a DMZ.
+
+```yaml
+services:
+  wireguard-portal:
+    image: ghcr.io/pellle87/wireguard-portal:latest
+    restart: unless-stopped
+    depends_on:
+      - db
+    ports:
+      - "8080:80"
+    environment:
+      TZ: Europe/Stockholm
+      WGPORTAL_DB_HOST: db
+      WGPORTAL_DB_NAME: wgportal
+      WGPORTAL_DB_USER: wgportal
+      WGPORTAL_DB_PASS: ${DB_PASSWORD}
+      WGPORTAL_APP_KEY: ${APP_KEY}
+      WGPORTAL_BASE_URL: https://vpn.example.com
+
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: wgportal
+      MARIADB_USER: wgportal
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - db:/var/lib/mysql
+
+volumes:
+  db:
+```
+
+Then [install the agent](#installing-the-agent-on-a-wireguard-host) on the WireGuard server.
+
+#### Environment variables
+
+| Variable | Description |
+|---|---|
+| `WGPORTAL_DB_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASS` | Database connection |
+| `WGPORTAL_APP_KEY` | `base64:` + 32 random bytes. Encrypts secrets – never change it after installation. |
+| `WGPORTAL_BASE_URL` | Public URL of the portal. Used for the Entra redirect URI and as the passkey origin. |
+| `WGPORTAL_TRUSTED_PROXIES` | Comma-separated reverse-proxy IPs whose `X-Forwarded-For` header is trusted |
+| `WGPORTAL_LOCAL_AGENT` | `1` = run the WireGuard agent inside the container |
+| `WGPORTAL_LOCAL_AGENT_TOKEN` | Token for the built-in agent (only accepted from 127.0.0.1) |
+| `WG_ENABLE_NAT`, `WG_WAN_IF`, `WG_AGENT_INTERVAL` | Options for the built-in agent |
+| `TZ` | Time zone, e.g. `Europe/Stockholm` |
+
+### Manual installation (without Docker)
+
+Example for Debian 13 / Ubuntu 24.04 with Apache:
+
+```bash
+apt install apache2 libapache2-mod-php php-mysql php-curl php-mbstring php-zip \
+    mariadb-server qrencode openssl unzip
+
+# Database
+mysql -e "CREATE DATABASE wgportal CHARACTER SET utf8mb4;
+          CREATE USER 'wgportal'@'localhost' IDENTIFIED BY 'change-me';
+          GRANT ALL ON wgportal.* TO 'wgportal'@'localhost';"
+
+# Application (latest release)
+cd /var/www
+curl -LO https://github.com/pellle87/Wireguard-Portal/releases/latest/download/Wireguard-Portal-<version>.zip
+unzip Wireguard-Portal-<version>.zip
+cp Wireguard-Portal/config.sample.php Wireguard-Portal/config.php
+nano Wireguard-Portal/config.php      # database, app_key, base_url
+```
+
+Point the virtual host's `DocumentRoot` to `/var/www/Wireguard-Portal/public`. A sub-folder install also works. In that case `.htaccess` files block `src/`, `sql/`, `keys/` and `config.php`, but only if `AllowOverride All` is set.
+
+To use the in-app updater, the web server user needs write access to the application folder:
+
+```bash
+chown -R www-data:www-data /var/www/Wireguard-Portal
+```
+
+Then install the agent on the same server (next section). Use `PORTAL_URL` = your `base_url`.
+
+### Installing the agent on a WireGuard host
+
+```bash
+apt install wireguard-tools iptables iproute2 curl
+
+curl -L -o /usr/local/sbin/wg-agent.sh \
+    https://raw.githubusercontent.com/pellle87/Wireguard-Portal/main/agent/wg-agent.sh
+chmod 755 /usr/local/sbin/wg-agent.sh
+
+cat > /etc/wgportal-agent.conf <<'EOF'
+PORTAL_URL=https://vpn.example.com
+AGENT_TOKEN=<token from Admin → Settings → Agent>
+WG_IF=wg0
+INTERVAL=30
+ENABLE_NAT=1
+WAN_IF=
+EOF
+chmod 600 /etc/wgportal-agent.conf
+
+wg-agent.sh init      # creates the server key and prints the public key
+
+curl -L -o /etc/systemd/system/wg-agent.service \
+    https://raw.githubusercontent.com/pellle87/Wireguard-Portal/main/agent/wg-agent.service
+systemctl daemon-reload
+systemctl enable --now wg-agent
+journalctl -u wg-agent -f
+```
+
+The agent reports the server's public key to the portal automatically. The agent only touches its own iptables chains, so your existing firewall rules stay as they are. With `ENABLE_NAT=0`, no NAT is done; in that case, route the tunnel networks to the WireGuard host on your LAN instead.
+
+## First-time setup
+
+1. Open the portal and create the first **local administrator**.
+2. Under **Admin → Settings → WireGuard**, enter the public address (endpoint) and the port.
+3. For a separate WireGuard host, create an agent token under **Admin → Settings → Agent** and put it in `/etc/wgportal-agent.conf`. The all-in-one container already uses `LOCAL_AGENT_TOKEN`.
+4. Under **Admin → Networks & firewall**, adjust the default network or add more networks (e.g. *Clients*, *Mobiles*, *Management*), each with firewall rules.
+5. Under **Admin → Access profiles**, choose which networks each profile may use, and optionally map profiles to Entra groups.
+6. Optionally, configure Microsoft 365 (next section).
+
+When **Overview** shows the agent as *Online* and a server public key, users can start downloading configurations.
+
+## Microsoft 365 / Entra ID
+
+1. In the Entra admin center, create an **App registration** (single tenant).
+2. Add a **Web** redirect URI: `https://vpn.example.com/auth/entra_callback.php`. The exact value is shown under Settings.
+3. Under **Certificates & secrets**, create a client secret.
+4. Under **API permissions**, add the **Application** permissions `User.Read.All` and `GroupMember.Read.All`, then click **Grant admin consent**.
+5. In the portal, go to **Admin → Settings → Microsoft 365** and enter:
+   - Tenant ID, client ID and client secret
+   - **Access group**: object ID of the group whose members may sign in. This can be a group synced from on-prem AD via Entra Connect / Cloud Sync.
+   - **Admin group** (optional): members become portal administrators.
+6. Click **Test Graph connection**.
+
+The sync runs every 5 minutes by default; it is triggered by the agent's polling. A user is removed from the portal, together with their VPN peers, when the account:
+
+- is disabled in Entra or on-prem AD,
+- is deleted, or
+- is no longer a member of the access group.
+
+As a safety measure, the sync stops without removing anyone if the access group suddenly returns zero members.
+
+## Networks, firewall and profiles
+
+**Example layout:**
+
+| Network | Pool | Tunnel | Firewall |
+|---|---|---|---|
+| Clients | 10.66.0.0/24 | split: 10.0.0.0/16 | allow DNS, intranet (443), RDP to terminal server, file servers; block the rest |
+| Mobiles | 10.67.0.0/24 | full | allow DNS, block 10.0.0.0/8, allow internet |
+| Management | 10.68.0.0/24 | split: 10.0.0.0/16, 10.10.0.0/16 | allow servers, SSH/HTTPS to network gear |
+
+| Profile | Entra group | Networks |
+|---|---|---|
+| Standard (default) | – | Clients, Mobiles |
+| IT operations | `IT-drift` | Clients, Mobiles, Management |
+
+- Rules are evaluated top to bottom, and the first match wins. If no rule matches, the network's **default action** applies. Reply traffic is always allowed.
+- Destinations are IPv4 addresses or CIDRs. Ports apply to TCP or UDP, e.g. `443`, `80,443` or `8000-8100`.
+- Rules apply both to traffic routed through the WireGuard host (FORWARD) and to traffic aimed at the host itself (INPUT).
+- When a user's profile no longer includes a network, their devices in that network are turned off on the server.
+- Changes to client routes or DNS only take effect when the user downloads the configuration again. Firewall changes take effect within one agent interval.
+
+## Updates
+
+New versions are published as GitHub releases. Each release has:
+
+- `Wireguard-Portal-<version>.zip`
+- `…zip.ed25519.sig` – Ed25519 signature
+- `…zip.mldsa65.sig` – ML-DSA-65 (post-quantum) signature
+- `SHA256SUMS`
+
+A Docker image `ghcr.io/pellle87/wireguard-portal:<version>` is published as well.
+
+**Docker:**
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Database migrations run automatically on start.
+
+**Manual installation:** go to **Admin → Update** and click **Install update**. The portal downloads the package and verifies the Ed25519 signature. It also verifies the ML-DSA-65 signature when the server has OpenSSL 3.5 or newer, as Debian 13 does. Only after both checks pass are the files replaced; `config.php` is never touched. The portal checks for new versions every 6 hours, and a dot next to **Update** in the admin menu shows when one is available.
+
+The public signing keys are in [`keys/`](keys/).
+
+## Security
+
+- Client private keys, preshared keys, TOTP secrets and the Entra client secret are encrypted at rest (libsodium `secretbox`).
+- Only the device owner can view or download a configuration. Administrators can't.
+- Passwords are hashed with Argon2id. Logins are rate-limited, and the session is regenerated on login.
+- Every form is protected by a CSRF token, and a strict Content-Security-Policy is set (no inline scripts).
+- The agent validates every peer, firewall and interface line with strict patterns before applying it.
+- Releases are signed with two independent algorithms: Ed25519 and ML-DSA-65.
+
+Please report vulnerabilities privately via GitHub Security Advisories.
+
+## License
+
+[AGPL-3.0](LICENSE)

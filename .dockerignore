@@ -1,0 +1,4 @@
+.git
+.env
+config.php
+docker-compose*.yml

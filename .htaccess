@@ -1,0 +1,4 @@
+# Sub-folder installs: only public/ should be reachable.
+<FilesMatch "^(config\.php|config\.sample\.php|VERSION|CHANGELOG\.md|README\.md|docker-compose.*\.yml|Dockerfile)$">
+    Require all denied
+</FilesMatch>

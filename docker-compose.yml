@@ -1,0 +1,46 @@
+# All-in-one: portal + WireGuard (local agent) + MariaDB on the same host.
+services:
+  wgportal:
+    image: ghcr.io/pellle87/wireguard-portal:latest
+    # build: .
+    restart: unless-stopped
+    depends_on:
+      - db
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    ports:
+      - "8080:80"           # web UI (put a TLS reverse proxy in front)
+      - "51820:51820/udp"   # WireGuard
+    environment:
+      TZ: Europe/Stockholm
+      WGPORTAL_DB_HOST: db
+      WGPORTAL_DB_NAME: wgportal
+      WGPORTAL_DB_USER: wgportal
+      WGPORTAL_DB_PASS: ${DB_PASSWORD}
+      WGPORTAL_APP_KEY: ${APP_KEY}               # base64:... (32 bytes)
+      WGPORTAL_BASE_URL: https://vpn.example.com
+      WGPORTAL_TRUSTED_PROXIES: ""               # e.g. 172.18.0.1
+      WGPORTAL_LOCAL_AGENT: "1"
+      WGPORTAL_LOCAL_AGENT_TOKEN: ${LOCAL_AGENT_TOKEN}
+    volumes:
+      - wireguard:/etc/wireguard
+      - agent-state:/var/lib/wgportal-agent
+
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: wgportal
+      MARIADB_USER: wgportal
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - db:/var/lib/mysql
+
+volumes:
+  wireguard:
+  agent-state:
+  db:
