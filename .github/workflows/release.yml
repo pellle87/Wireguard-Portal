@@ -8,6 +8,7 @@ on:
       - main
     paths:
       - VERSION
+      - .github/workflows/release.yml
     tags:
       - "v*"
   workflow_dispatch:
@@ -24,6 +25,7 @@ jobs:
     container: debian:trixie
     outputs:
       version: ${{ steps.version.outputs.version }}
+      exists: ${{ steps.version.outputs.exists }}
     steps:
       - name: Install tools
         run: |
@@ -45,13 +47,18 @@ jobs:
             exit 1
           fi
 
+          # An existing release is not rebuilt; only the Docker image is
+          # (re)published. This lets a failed image push be retried.
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null 2>&1 \
             && [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            echo "Release v$VERSION already exists – bump VERSION first" >&2
-            exit 1
+            echo "Release v$VERSION already exists – only the Docker image will be built"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build package
+        if: steps.version.outputs.exists != 'true'
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           mkdir -p dist
@@ -59,6 +66,7 @@ jobs:
           unzip -l "dist/Wireguard-Portal-$VERSION.zip" | tail -n 1
 
       - name: Sign package (Ed25519 + ML-DSA-65)
+        if: steps.version.outputs.exists != 'true'
         env:
           SIGN_ED25519: ${{ secrets.WGPORTAL_SIGN_ED25519 }}
           SIGN_MLDSA: ${{ secrets.WGPORTAL_SIGN_MLDSA }}
@@ -89,6 +97,7 @@ jobs:
           sha256sum * > SHA256SUMS
 
       - name: Release notes from CHANGELOG
+        if: steps.version.outputs.exists != 'true'
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           awk -v v="$VERSION" '
@@ -102,6 +111,7 @@ jobs:
           fi
 
       - name: Publish GitHub release
+        if: steps.version.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
