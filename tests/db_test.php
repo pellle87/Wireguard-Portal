@@ -41,7 +41,6 @@ function reset_database(): void
     db()->exec('DROP DATABASE IF EXISTS `' . $name . '`');
     db()->exec('CREATE DATABASE `' . $name . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     db()->exec('USE `' . $name . '`');
-    settings_all(true);
 }
 
 function run_sql_file(string $file, ?int $limit = null): void
@@ -170,6 +169,7 @@ check_schema('partial');
 // ------------------------------------------------------------ application logic on a fresh database
 reset_database();
 db_migrate();
+settings_all(true);
 
 setting_set('wg_endpoint_host', 'vpn.example.com');
 setting_set('wg_server_pubkey', $pub);
