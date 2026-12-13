@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11 – 2026-12-13
+
+- Fixed: password managers (e.g. Bitwarden) treated the sign-in protection fields as login fields. The fields are renamed, and admin settings fields are marked to be ignored by Bitwarden, 1Password and LastPass.
+- Fixed: the *Time window (minutes)* field was misaligned next to labels that wrapped onto two lines. The labels are shorter now.
+
 ## 0.10 – 2026-12-13
 
 - **Configurable brute-force protection**: max failed attempts per account, max per IP address and the time window are set under Admin → Settings → *Sign-in protection and proxy*. This applies to password, TOTP and passkey sign-in. Currently blocked accounts and IPs are listed with an *Unblock* button, and reaching a limit is logged as `login_blocked`.

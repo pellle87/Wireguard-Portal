@@ -96,10 +96,10 @@ if (is_post()) {
     }
 
     if ($section === 'security') {
-        $perAccount = post_int('login_max_per_account');
-        $perIp = post_int('login_max_per_ip');
-        $minutes = post_int('login_window_minutes');
-        $proxies = normalize_proxy_list(post_str('trusted_proxies', 2000));
+        $perAccount = post_int('attempts_account');
+        $perIp = post_int('attempts_ip');
+        $minutes = post_int('attempts_window');
+        $proxies = normalize_proxy_list(post_str('proxy_list', 2000));
 
         if ($perAccount < 1 || $perAccount > 100 || $perIp < 1 || $perIp > 1000 || $minutes < 1 || $minutes > 1440) {
             $errors[] = t('invalid_login_limits');
@@ -176,21 +176,25 @@ $envProxies = config()['trusted_proxies'] ?? [];
 ?>
 <section class="card" id="security">
     <h2><?= e(t('settings_security')) ?></h2>
-    <form method="post" class="form grid-form">
+    <form method="post" class="form grid-form" autocomplete="off">
         <?= csrf_field() ?>
         <input type="hidden" name="section" value="security">
         <label><?= e(t('login_max_per_account')) ?>
-            <input type="number" name="login_max_per_account" min="1" max="100" value="<?= e(setting('login_max_per_account')) ?>">
+            <input type="number" name="attempts_account" min="1" max="100" autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"
+                   value="<?= e(setting('login_max_per_account')) ?>">
         </label>
         <label><?= e(t('login_max_per_ip')) ?>
-            <input type="number" name="login_max_per_ip" min="1" max="1000" value="<?= e(setting('login_max_per_ip')) ?>">
+            <input type="number" name="attempts_ip" min="1" max="1000" autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"
+                   value="<?= e(setting('login_max_per_ip')) ?>">
         </label>
         <label><?= e(t('login_window_minutes')) ?>
-            <input type="number" name="login_window_minutes" min="1" max="1440" value="<?= e(setting('login_window_minutes')) ?>">
+            <input type="number" name="attempts_window" min="1" max="1440" autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"
+                   value="<?= e(setting('login_window_minutes')) ?>">
         </label>
         <p class="hint full"><?= e(t('login_limits_hint')) ?></p>
         <label class="full"><?= e(t('trusted_proxies')) ?>
-            <input type="text" name="trusted_proxies" value="<?= e(setting('trusted_proxies')) ?>" placeholder="10.10.100.10, 172.18.0.0/16">
+            <input type="text" name="proxy_list" autocomplete="off" data-bwignore data-1p-ignore data-lpignore="true"
+                   value="<?= e(setting('trusted_proxies')) ?>" placeholder="10.10.100.10, 172.18.0.0/16">
             <span class="hint"><?= e(t('trusted_proxies_hint')) ?></span>
             <?php if ($envProxies !== []): ?>
                 <span class="hint"><?= e(t('trusted_proxies_env', ['list' => implode(', ', $envProxies)])) ?></span>
@@ -301,7 +305,7 @@ $envProxies = config()['trusted_proxies'] ?? [];
         <label><?= e(t('tenant_id')) ?><input type="text" name="entra_tenant_id" maxlength="36" value="<?= e(setting('entra_tenant_id')) ?>"></label>
         <label><?= e(t('client_id')) ?><input type="text" name="entra_client_id" maxlength="36" value="<?= e(setting('entra_client_id')) ?>"></label>
         <label><?= e(t('client_secret')) ?>
-            <input type="password" name="entra_client_secret" autocomplete="off" placeholder="<?= e(setting('entra_client_secret') !== '' ? t('secret_keep') : '') ?>">
+            <input type="password" name="entra_client_secret" autocomplete="new-password" data-bwignore data-1p-ignore data-lpignore="true" placeholder="<?= e(setting('entra_client_secret') !== '' ? t('secret_keep') : '') ?>">
         </label>
         <label><?= e(t('access_group')) ?>
             <input type="text" name="entra_access_group_id" maxlength="36" value="<?= e(setting('entra_access_group_id')) ?>">
