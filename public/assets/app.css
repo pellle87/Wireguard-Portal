@@ -350,7 +350,7 @@ select:focus {
     min-width: 0;
 }
 
-.grid-form input,
+.grid-form input:not([type="radio"]):not([type="checkbox"]),
 .grid-form select {
     width: 100%;
 }
@@ -498,6 +498,14 @@ form.inline {
 
 .card .table {
     margin: -0.25rem 0;
+}
+
+.table tr.row-selected td {
+    background: var(--warn-bg);
+}
+
+.table-filter {
+    max-width: 16rem;
 }
 
 .kv {

@@ -59,7 +59,9 @@
         <?= nav_link('admin/profiles.php', t('nav_profiles')) ?>
         <?= nav_link('admin/settings.php', t('nav_settings')) ?>
         <?= nav_link('admin/audit.php', t('nav_audit')) ?>
-        <?= nav_link('admin/update.php', t('nav_update') . (update_available() ? ' •' : '')) ?>
+        <?php if (!update_is_docker()): ?>
+            <?= nav_link('admin/update.php', t('nav_update') . (update_available() ? ' •' : '')) ?>
+        <?php endif; ?>
     </nav>
 <?php endif; ?>
 <main class="container<?= $minimal ? ' narrow' : '' ?>">

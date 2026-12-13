@@ -74,6 +74,51 @@ function network_form_values(int $id): array
     return [$values, $errors];
 }
 
+/**
+ * Validates the firewall rule form. Returns [values, errorOrNull].
+ */
+function rule_form_values(): array
+{
+    $destinationInput = post_str('destination', 18);
+
+    if (filter_var($destinationInput, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        $destinationInput .= '/32';
+    }
+
+    $destination = ipv4_cidr_normalize($destinationInput);
+    $protocol = post_str('protocol', 5);
+    $protocol = in_array($protocol, ['any', 'tcp', 'udp', 'icmp'], true) ? $protocol : 'any';
+    $portsInput = post_str('ports', 100);
+    $ports = null;
+    $error = null;
+
+    if ($destination === null) {
+        $error = t('invalid_destination');
+    } elseif ($portsInput !== '') {
+        if (!in_array($protocol, ['tcp', 'udp'], true)) {
+            $error = t('ports_need_protocol');
+        } else {
+            $ports = normalize_ports($portsInput);
+            $error = $ports === null ? t('invalid_ports') : null;
+        }
+    }
+
+    $values = [
+        'action' => post_str('rule_action') === 'deny' ? 'deny' : 'allow',
+        'destination' => $destination,
+        'protocol' => $protocol,
+        'ports' => $ports,
+        'description' => post_str('description', 255) ?: null,
+    ];
+
+    return [$values, $error];
+}
+
+function rule_summary(array $values): string
+{
+    return $values['action'] . ' ' . $values['destination'] . ' ' . $values['protocol'] . ' ' . ($values['ports'] ?? '-');
+}
+
 if (is_post()) {
     csrf_check();
     $action = post_str('action', 20);
@@ -127,52 +172,38 @@ if (is_post()) {
         redirect('admin/networks.php');
     }
 
-    if ($action === 'add_rule' && $id > 0 && network_get($id) !== null) {
-        $destinationInput = post_str('destination', 18);
-
-        if (filter_var($destinationInput, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $destinationInput .= '/32';
-        }
-
-        $destination = ipv4_cidr_normalize($destinationInput);
-        $protocol = post_str('protocol', 5);
-        $protocol = in_array($protocol, ['any', 'tcp', 'udp', 'icmp'], true) ? $protocol : 'any';
-        $portsInput = post_str('ports', 100);
-        $ports = null;
-        $error = null;
-
-        if ($destination === null) {
-            $error = t('invalid_destination');
-        } elseif ($portsInput !== '') {
-            if (!in_array($protocol, ['tcp', 'udp'], true)) {
-                $error = t('ports_need_protocol');
-            } else {
-                $ports = normalize_ports($portsInput);
-                $error = $ports === null ? t('invalid_ports') : null;
-            }
-        }
+    if (in_array($action, ['add_rule', 'update_rule'], true) && $id > 0 && network_get($id) !== null) {
+        [$values, $error] = rule_form_values();
+        $ruleId = post_int('rule_id');
 
         if ($error !== null) {
             flash('error', $error);
-        } else {
+            redirect('admin/networks.php?edit=' . $id . ($action === 'update_rule' ? '&rule=' . $ruleId : '') . '#rules');
+        }
+
+        if ($action === 'add_rule') {
             $position = (int) db_value('SELECT COALESCE(MAX(position), 0) + 10 FROM firewall_rules WHERE network_id = ?', [$id]);
             db_exec(
                 'INSERT INTO firewall_rules (network_id, position, action, destination, protocol, ports, description) '
                 . 'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [
-                    $id,
-                    $position,
-                    post_str('rule_action') === 'deny' ? 'deny' : 'allow',
-                    $destination,
-                    $protocol,
-                    $ports,
-                    post_str('description', 255) ?: null,
-                ]
+                [$id, $position, $values['action'], $values['destination'], $values['protocol'], $values['ports'], $values['description']]
             );
-            wg_bump_config_version();
-            audit('firewall_rule_added', 'network=' . $id . ' ' . $destination . ' ' . $protocol . ' ' . ($ports ?? '-'));
+            audit('firewall_rule_added', 'network=' . $id . ' ' . rule_summary($values));
+        } else {
+            $updated = db_exec(
+                'UPDATE firewall_rules SET action = ?, destination = ?, protocol = ?, ports = ?, description = ? '
+                . 'WHERE id = ? AND network_id = ?',
+                [$values['action'], $values['destination'], $values['protocol'], $values['ports'], $values['description'], $ruleId, $id]
+            );
+
+            if ($updated > 0) {
+                audit('firewall_rule_updated', 'network=' . $id . ' rule=' . $ruleId . ' ' . rule_summary($values));
+            }
+
+            flash('success', t('saved'));
         }
 
+        wg_bump_config_version();
         redirect('admin/networks.php?edit=' . $id . '#rules');
     }
 
@@ -287,7 +318,26 @@ render_header(t('nav_networks'));
     </section>
 
     <?php if ($editing['id']): ?>
-        <?php $rules = firewall_rules((int) $editing['id']); ?>
+        <?php
+        $rules = firewall_rules((int) $editing['id']);
+        $editRuleId = get_int('rule');
+        $editRule = null;
+
+        foreach ($rules as $candidate) {
+            if ((int) $candidate['id'] === $editRuleId) {
+                $editRule = $candidate;
+            }
+        }
+
+        $form = $editRule ?? [
+            'id' => 0,
+            'action' => 'allow',
+            'destination' => '',
+            'protocol' => 'any',
+            'ports' => '',
+            'description' => '',
+        ];
+        ?>
         <section class="card" id="rules">
             <h2><?= e(t('firewall_rules')) ?></h2>
             <p class="muted small"><?= e(t('firewall_intro')) ?></p>
@@ -305,7 +355,7 @@ render_header(t('nav_networks'));
                 </thead>
                 <tbody>
                 <?php foreach ($rules as $index => $rule): ?>
-                    <tr>
+                    <tr<?= (int) $rule['id'] === $editRuleId ? ' class="row-selected"' : '' ?>>
                         <td><?= $index + 1 ?></td>
                         <td>
                             <span class="badge <?= $rule['action'] === 'allow' ? 'badge-ok' : 'badge-warn' ?>">
@@ -327,6 +377,7 @@ render_header(t('nav_networks'));
                                     <button type="submit" class="btn btn-small btn-ghost"><?= e($arrow) ?></button>
                                 </form>
                             <?php endforeach; ?>
+                            <a class="btn btn-small btn-ghost" href="<?= e(url('admin/networks.php?edit=' . (int) $editing['id'] . '&rule=' . (int) $rule['id'] . '#rules')) ?>"><?= e(t('edit')) ?></a>
                             <form method="post" class="inline" data-confirm="<?= e(t('confirm_delete')) ?>">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="delete_rule">
@@ -347,35 +398,40 @@ render_header(t('nav_networks'));
                 </tbody>
             </table>
 
-            <h3><?= e(t('add_rule')) ?></h3>
+            <h3><?= e($editRule !== null ? t('edit_rule', ['n' => array_search($editRule, $rules, true) + 1]) : t('add_rule')) ?></h3>
             <form method="post" class="form-inline">
                 <?= csrf_field() ?>
-                <input type="hidden" name="action" value="add_rule">
+                <input type="hidden" name="action" value="<?= $editRule !== null ? 'update_rule' : 'add_rule' ?>">
                 <input type="hidden" name="id" value="<?= (int) $editing['id'] ?>">
+                <input type="hidden" name="rule_id" value="<?= (int) $form['id'] ?>">
                 <label><?= e(t('rule_action')) ?>
                     <select name="rule_action">
-                        <option value="allow"><?= e(t('allow')) ?></option>
-                        <option value="deny"><?= e(t('deny')) ?></option>
+                        <option value="allow" <?= $form['action'] === 'allow' ? 'selected' : '' ?>><?= e(t('allow')) ?></option>
+                        <option value="deny" <?= $form['action'] === 'deny' ? 'selected' : '' ?>><?= e(t('deny')) ?></option>
                     </select>
                 </label>
                 <label><?= e(t('destination')) ?>
-                    <input type="text" name="destination" required placeholder="10.0.10.0/24" size="16">
+                    <input type="text" name="destination" required placeholder="10.0.10.0/24" size="16" value="<?= e($form['destination']) ?>">
                 </label>
                 <label><?= e(t('protocol')) ?>
                     <select name="protocol">
-                        <option value="any"><?= e(t('any')) ?></option>
-                        <option value="tcp">TCP</option>
-                        <option value="udp">UDP</option>
-                        <option value="icmp">ICMP</option>
+                        <?php foreach (['any' => t('any'), 'tcp' => 'TCP', 'udp' => 'UDP', 'icmp' => 'ICMP'] as $value => $label): ?>
+                            <option value="<?= e($value) ?>" <?= $form['protocol'] === $value ? 'selected' : '' ?>><?= e($label) ?></option>
+                        <?php endforeach; ?>
                     </select>
                 </label>
                 <label><?= e(t('ports')) ?>
-                    <input type="text" name="ports" placeholder="443, 3389, 8000-8100" size="14">
+                    <input type="text" name="ports" placeholder="443, 3389, 8000-8100" size="14" value="<?= e($form['ports']) ?>">
                 </label>
                 <label><?= e(t('description')) ?>
-                    <input type="text" name="description" maxlength="255">
+                    <input type="text" name="description" maxlength="255" value="<?= e($form['description']) ?>">
                 </label>
-                <button type="submit" class="btn btn-primary"><?= e(t('add')) ?></button>
+                <?php if ($editRule !== null): ?>
+                    <button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button>
+                    <a class="btn btn-ghost" href="<?= e(url('admin/networks.php?edit=' . (int) $editing['id'] . '#rules')) ?>"><?= e(t('cancel')) ?></a>
+                <?php else: ?>
+                    <button type="submit" class="btn btn-primary"><?= e(t('add')) ?></button>
+                <?php endif; ?>
             </form>
         </section>
 

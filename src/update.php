@@ -45,6 +45,10 @@ function update_available(): bool
  */
 function update_check(bool $force = false): ?array
 {
+    if (update_is_docker()) {
+        return null;
+    }
+
     $last = (int) setting('update_last_check', '0');
 
     if (!$force && $last > time() - UPDATE_CHECK_INTERVAL) {

@@ -36,6 +36,18 @@ $liveSeen = setting('agent_live_seen');
 $agentLive = $liveSeen !== '' && strtotime($liveSeen) > time() - 120;
 $job = db_one("SELECT * FROM jobs WHERE name = 'entra_sync'");
 
+// All tunnels: connected first, then by most recent handshake.
+$tunnels = db_all(
+    'SELECT d.*, u.username, u.display_name, n.name AS network_name, p.name AS profile_name, '
+    . '(d.last_handshake_at IS NOT NULL AND d.last_handshake_at > (NOW() - INTERVAL 3 MINUTE)) AS is_online '
+    . 'FROM devices d '
+    . 'JOIN users u ON u.id = d.user_id '
+    . 'JOIN networks n ON n.id = d.network_id '
+    . 'LEFT JOIN profiles p ON p.id = d.profile_id '
+    . 'ORDER BY is_online DESC, d.last_handshake_at IS NULL, d.last_handshake_at DESC, u.username, d.name'
+);
+$allowedByUser = wg_allowed_by_user();
+
 render_header(t('nav_admin'));
 ?>
 <h1><?= e(t('nav_overview')) ?></h1>
@@ -43,7 +55,7 @@ render_header(t('nav_admin'));
 <?php if (!wg_is_ready()): ?>
     <div class="alert alert-warning"><?= e(t('admin_server_not_ready')) ?></div>
 <?php endif; ?>
-<?php if (update_available()): ?>
+<?php if (!update_is_docker() && update_available()): ?>
     <div class="alert alert-warning">
         <?= e(t('update_available', ['version' => update_info()['version']])) ?>
         – <a href="<?= e(url('admin/update.php')) ?>"><?= e(t('nav_update')) ?></a>
@@ -110,5 +122,76 @@ render_header(t('nav_admin'));
         <?php endif; ?>
     </section>
 </div>
+
+<section class="card" id="tunnels">
+    <div class="page-head">
+        <h2><?= e(t('tunnels_title')) ?></h2>
+        <input type="search" class="table-filter" data-filter="#tunnel-table" placeholder="<?= e(t('search')) ?>">
+    </div>
+    <?php if ($tunnels === []): ?>
+        <p class="muted"><?= e(t('no_tunnels')) ?></p>
+    <?php else: ?>
+        <table class="table" id="tunnel-table">
+            <thead>
+            <tr>
+                <th><?= e(t('status')) ?></th>
+                <th><?= e(t('user')) ?></th>
+                <th><?= e(t('device')) ?></th>
+                <th><?= e(t('profile')) ?> / <?= e(t('network')) ?></th>
+                <th>IP</th>
+                <th><?= e(t('last_connected')) ?></th>
+                <th><?= e(t('traffic')) ?></th>
+            </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($tunnels as $tunnel): ?>
+                <?php
+                $userAllowed = $allowedByUser[(int) $tunnel['user_id']] ?? null;
+                $off = (int) $tunnel['enabled'] === 0 || $userAllowed === null || !device_allowed($tunnel, $userAllowed);
+
+                if ($off) {
+                    $badgeClass = 'badge';
+                    $badgeText = t('tunnel_off');
+                } elseif ((int) $tunnel['is_online'] === 1) {
+                    $badgeClass = 'badge badge-ok';
+                    $badgeText = t('online');
+                } else {
+                    $badgeClass = 'badge';
+                    $badgeText = t('offline');
+                }
+                ?>
+                <tr>
+                    <td><span class="<?= $badgeClass ?>"><?= e($badgeText) ?></span></td>
+                    <td>
+                        <a href="<?= e(url('admin/users.php?id=' . (int) $tunnel['user_id'])) ?>"><?= e($tunnel['display_name'] ?: $tunnel['username']) ?></a>
+                    </td>
+                    <td><?= e($tunnel['name']) ?></td>
+                    <td class="small"><?= e(($tunnel['profile_name'] ?? '–') . ' / ' . $tunnel['network_name']) ?></td>
+                    <td class="mono small"><?= e($tunnel['ip_address']) ?></td>
+                    <td class="nowrap">
+                        <?php if ($tunnel['last_handshake_at'] === null): ?>
+                            <span class="muted"><?= e(t('never')) ?></span>
+                        <?php else: ?>
+                            <?php
+                            $relative = time_ago($tunnel['last_handshake_at']);
+                            $absolute = format_datetime($tunnel['last_handshake_at']);
+                            $details = array_filter([
+                                $relative !== $absolute ? $absolute : null,
+                                $tunnel['last_endpoint'] ?: null,
+                            ]);
+                            ?>
+                            <?= e($relative) ?>
+                            <?php if ($details !== []): ?>
+                                <div class="small muted" title="<?= e(t('from_address')) ?>"><?= e(implode(' · ', $details)) ?></div>
+                            <?php endif; ?>
+                        <?php endif; ?>
+                    </td>
+                    <td class="small nowrap">↓ <?= e(format_bytes((int) $tunnel['rx_bytes'])) ?> ↑ <?= e(format_bytes((int) $tunnel['tx_bytes'])) ?></td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+    <?php endif; ?>
+</section>
 <?php
 render_footer();

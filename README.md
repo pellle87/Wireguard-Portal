@@ -30,11 +30,11 @@ Users sign in, and their first VPN connection is created automatically. They can
   - Local accounts with password, password + TOTP, or passkey (WebAuthn). The portal can also run with local accounts only.
 - **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
 - **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
-- **Firewall per network**: ordered allow/block rules (destination, protocol, ports) plus a default action. The agent enforces them with iptables on the WireGuard host.
+- **Firewall per network**: ordered allow/block rules (destination, protocol, ports) that can be added, edited and reordered, plus a default action. The agent enforces them with iptables on the WireGuard host.
 - **Access profiles**: a profile sets which networks its members may use and how many devices each user may have in it. Everyone has the default profile; more profiles come from Entra groups or are assigned manually, and a user can hold several. When adding a device, users choose which of their profiles (and networks) it is for. For example, only the IT group gets the Management profile.
 - **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
 - **Time-limited accounts**: make an account valid for a number of hours or days, or until a given date, for example for consultants or temporary staff. When the time is up, sign-in is blocked and the user's VPN connections are turned off within seconds. Devices are kept, so extending the time restores access.
-- **Admin**: overview, users (disable, enable, delete, set validity, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
+- **Admin**: overview with all tunnels (connected first, last connection time and source address), users (disable, enable, delete, set validity, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
 - **WireGuard on the same host or a separate host**: the same agent script runs inside the Docker container or on any Linux server.
 - **Live updates**: changes made in the portal reach the WireGuard server within about a second, through long polling. The WireGuard host needs no inbound management port.
 - **Signed releases and in-app updates**: release packages are signed with **Ed25519 and ML-DSA-65** (post-quantum). The admin UI shows when a new version is available and installs it after verifying both signatures.
@@ -384,7 +384,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Database migrations run automatically on start.
+Database migrations run automatically on start. In Docker the in-app *Update* page is hidden, because the image is the unit of update.
 
 **Manual installation:** go to **Admin → Update** and click **Install update**. The portal downloads the package and verifies the Ed25519 signature. It also verifies the ML-DSA-65 signature when the server has OpenSSL 3.5 or newer, as Debian 13 does. Only after both checks pass are the files replaced; `config.php` is never touched. The portal checks for new versions every 6 hours, and a dot next to **Update** in the admin menu shows when one is available.
 

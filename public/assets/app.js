@@ -41,6 +41,16 @@ var WgPortal = (function ($) {
             $($(this).data('toggle')).toggleClass('hidden');
         });
 
+        // Client-side filter for tables: <input data-filter="#table-id">.
+        $(document).on('input', 'input[data-filter]', function () {
+            var needle = $(this).val().toLowerCase();
+
+            $($(this).data('filter')).find('tbody tr').each(function () {
+                var $row = $(this);
+                $row.toggle($row.text().toLowerCase().indexOf(needle) !== -1);
+            });
+        });
+
         // Auto-submit selects marked with data-autosubmit.
         $(document).on('change', 'select[data-autosubmit]', function () {
             $(this).closest('form').trigger('submit');

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.08 – 2026-12-13
+
+- **Edit firewall rules**: every rule has an *Edit* button, which opens the rule in a form with its current values. Changes reach the WireGuard server within about a second.
+- **All tunnels on the overview**: a list of every device. Connected tunnels come first, then the rest by most recent connection. It shows user, device, profile/network, IP, when it last connected (relative time, timestamp and source address) and traffic. Devices that are turned off are marked, and the list has a quick search.
+- **Update menu hidden in containers**: in Docker the Update page, menu item and update notice are hidden and no update checks are made, since a container is updated by pulling a new image.
+- Fixed: radio buttons and checkboxes in some forms were stretched across the full width (regression in 0.07).
+
 ## 0.07 – 2026-12-13
 
 - **Several profiles per user**: everyone has the default profile, plus all profiles whose Entra group they are in, plus profiles an admin assigns manually. Previously only one profile applied.

@@ -5,6 +5,11 @@ require dirname(__DIR__, 2) . '/src/bootstrap.php';
 
 $admin = require_admin();
 
+// Containers are updated by pulling a new image, not from inside the app.
+if (update_is_docker()) {
+    redirect('admin/index.php');
+}
+
 if (is_post()) {
     csrf_check();
     $action = post_str('action', 20);
