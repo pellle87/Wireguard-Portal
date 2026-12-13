@@ -8,6 +8,8 @@ declare(strict_types=1);
 
 function jobs_run_due(bool $force = false): void
 {
+    users_expire_due();
+
     try {
         update_check();
     } catch (Throwable $e) {

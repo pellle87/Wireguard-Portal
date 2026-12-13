@@ -21,6 +21,7 @@ require_once __DIR__ . '/profiles.php';
 require_once __DIR__ . '/networks.php';
 require_once __DIR__ . '/update.php';
 require_once __DIR__ . '/entra.php';
+require_once __DIR__ . '/expiry.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/theme.php';
 require_once __DIR__ . '/view.php';

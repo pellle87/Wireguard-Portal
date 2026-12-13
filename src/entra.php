@@ -356,8 +356,8 @@ function entra_provision_user(array $claims): array
     } else {
         $id = (int) $existing['id'];
 
-        if ($existing['status'] !== 'active') {
-            throw new DomainException(t('account_disabled'));
+        if (account_block_reason($existing) !== null) {
+            throw new DomainException((string) account_block_reason($existing));
         }
 
         db_exec(

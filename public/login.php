@@ -35,8 +35,8 @@ if (is_post()) {
             record_failed_login($username);
             audit('login_failed', 'local', null, $username);
             $error = t('invalid_credentials');
-        } elseif ($user['status'] !== 'active') {
-            $error = t('account_disabled');
+        } elseif (account_block_reason($user) !== null) {
+            $error = account_block_reason($user);
         } else {
             clear_failed_logins($username);
 

@@ -39,8 +39,12 @@ try {
                 json_response(['error' => t('passkey_failed')], 400);
             }
 
-            if ($user['auth_source'] !== 'local' || $user['status'] !== 'active') {
+            if ($user['auth_source'] !== 'local') {
                 json_response(['error' => t('account_disabled')], 403);
+            }
+
+            if (account_block_reason($user) !== null) {
+                json_response(['error' => account_block_reason($user)], 403);
             }
 
             login_user($user, 'passkey');

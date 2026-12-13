@@ -250,6 +250,8 @@ function wg_wait_for_change(int $known, int $timeout): int
     $deadline = microtime(true) + $timeout;
 
     do {
+        // Accounts whose time just ran out change the peer list too.
+        users_expire_due();
         $current = wg_config_version();
 
         if ($current !== $known) {
@@ -277,7 +279,12 @@ function wg_allowed_networks_by_user(): array
     $defaultId = $default !== null ? (int) $default['id'] : 0;
     $result = [];
 
-    foreach (db_all("SELECT id, profile_id, auto_profile_id FROM users WHERE status = 'active'") as $user) {
+    $active = db_all(
+        "SELECT id, profile_id, auto_profile_id FROM users "
+        . "WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())"
+    );
+
+    foreach ($active as $user) {
         $profileId = $defaultId;
 
         if (!empty($user['profile_id'])) {
@@ -309,7 +316,8 @@ function wg_peers_export(): string
     $rows = db_all(
         "SELECT d.user_id, d.network_id, d.public_key, d.psk_enc, d.ip_address FROM devices d "
         . "JOIN users u ON u.id = d.user_id "
-        . "WHERE d.enabled = 1 AND u.status = 'active' ORDER BY d.id"
+        . "WHERE d.enabled = 1 AND u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > NOW()) "
+        . "ORDER BY d.id"
     );
 
     $lines = ['# wgportal-peers v1'];

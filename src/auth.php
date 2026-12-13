@@ -27,7 +27,7 @@ function current_user(bool $reload = false): ?array
 
     $row = db_one('SELECT * FROM users WHERE id = ?', [(int) $_SESSION['uid']]);
 
-    if ($row === null || $row['status'] !== 'active') {
+    if ($row === null || account_block_reason($row) !== null) {
         unset($_SESSION['uid']);
 
         return null;

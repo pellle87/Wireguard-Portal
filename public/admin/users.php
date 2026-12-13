@@ -27,19 +27,26 @@ if (is_post()) {
         $password = (string) ($_POST['password'] ?? '');
         $role = post_str('role') === 'admin' ? 'admin' : 'user';
         $profileId = post_int('profile_id') ?: null;
+        $expiresAt = null;
+
+        if (post_int('expiry_amount') > 0) {
+            $expiresAt = expiry_from_duration(post_int('expiry_amount'), post_str('expiry_unit', 10));
+        }
 
         if (!preg_match('/^[A-Za-z0-9._@-]{3,100}$/', $username)) {
             flash('error', t('invalid_username'));
         } elseif (!password_is_strong_enough($password)) {
             flash('error', t('password_too_short'));
+        } elseif (post_int('expiry_amount') > 0 && $expiresAt === null) {
+            flash('error', t('invalid_expiry'));
         } elseif (post_str('email') !== '' && !filter_var(post_str('email'), FILTER_VALIDATE_EMAIL)) {
             flash('error', t('invalid_email'));
         } elseif (db_value("SELECT id FROM users WHERE auth_source = 'local' AND username = ?", [$username]) !== null) {
             flash('error', t('username_taken'));
         } else {
             db_exec(
-                "INSERT INTO users (auth_source, username, display_name, email, password_hash, role, profile_id) "
-                . "VALUES ('local', ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (auth_source, username, display_name, email, password_hash, role, profile_id, expires_at) "
+                . "VALUES ('local', ?, ?, ?, ?, ?, ?, ?)",
                 [
                     $username,
                     post_str('display_name', 255) ?: $username,
@@ -47,10 +54,11 @@ if (is_post()) {
                     hash_password($password),
                     $role,
                     $profileId,
+                    $expiresAt,
                 ]
             );
             $newId = (int) db()->lastInsertId();
-            audit('user_created', 'local ' . $username . ' role=' . $role, $newId);
+            audit('user_created', 'local ' . $username . ' role=' . $role . ($expiresAt !== null ? ' expires=' . $expiresAt : ''), $newId);
             flash('success', t('user_created'));
             redirect('admin/users.php?id=' . $newId);
         }
@@ -88,6 +96,30 @@ if (is_post()) {
                     flash('success', t('user_deleted'));
                     redirect('admin/users.php');
                 }
+                break;
+
+            case 'set_expiry':
+                if ($isSelf) {
+                    break;
+                }
+
+                $mode = post_str('mode', 10);
+                $expiresAt = null;
+
+                if ($mode === 'duration') {
+                    $expiresAt = expiry_from_duration(post_int('amount'), post_str('unit', 10));
+                } elseif ($mode === 'date') {
+                    $expiresAt = expiry_from_datetime(post_str('expires_at', 20));
+                }
+
+                if ($mode !== 'clear' && $expiresAt === null) {
+                    flash('error', t('invalid_expiry'));
+                    break;
+                }
+
+                user_set_expiry($id, $expiresAt);
+                audit('user_expiry_set', $target['username'] . ' expires=' . ($expiresAt ?? 'never'), $id);
+                flash('success', $expiresAt === null ? t('expiry_cleared') : t('expiry_saved', ['date' => format_datetime($expiresAt)]));
                 break;
 
             case 'set_profile':
@@ -190,6 +222,14 @@ if ($detailId > 0) {
                         <span class="small muted"><?= e($target['disabled_reason']) ?></span>
                     <?php endif; ?>
                 </dd>
+                <dt><?= e(t('valid_until')) ?></dt>
+                <dd>
+                    <?php if (empty($target['expires_at'])): ?>
+                        <?= e(t('no_time_limit')) ?>
+                    <?php else: ?>
+                        <?= e(format_datetime($target['expires_at'])) ?> <?= expiry_badge($target) ?>
+                    <?php endif; ?>
+                </dd>
                 <dt><?= e(t('profile')) ?></dt><dd><?= e($effective['name'] ?? '–') ?><?= $target['profile_id'] ? ' (' . e(t('manual')) . ')' : '' ?></dd>
                 <dt><?= e(t('mfa')) ?></dt>
                 <dd><?= (int) $target['totp_enabled'] === 1 ? 'TOTP ' : '' ?><?= $passkeyCount > 0 ? e(t('passkeys')) . ' (' . $passkeyCount . ')' : '' ?><?= ((int) $target['totp_enabled'] === 0 && $passkeyCount === 0) ? '–' : '' ?></dd>
@@ -230,6 +270,45 @@ if ($detailId > 0) {
             <?php endif; ?>
 
             <?php if (!$isSelf): ?>
+                <fieldset class="expiry">
+                    <legend><?= e(t('valid_until')) ?></legend>
+                    <form method="post" class="form-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="set_expiry">
+                        <input type="hidden" name="mode" value="duration">
+                        <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                        <label><?= e(t('valid_for')) ?>
+                            <input type="number" name="amount" min="1" max="3650" value="7" required class="input-short">
+                        </label>
+                        <select name="unit">
+                            <option value="days"><?= e(t('unit_days')) ?></option>
+                            <option value="hours"><?= e(t('unit_hours')) ?></option>
+                        </select>
+                        <button type="submit" class="btn"><?= e(t('set')) ?></button>
+                    </form>
+                    <form method="post" class="form-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="set_expiry">
+                        <input type="hidden" name="mode" value="date">
+                        <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                        <label><?= e(t('valid_to_date')) ?>
+                            <input type="datetime-local" name="expires_at" required
+                                   value="<?= e(!empty($target['expires_at']) ? date('Y-m-d\TH:i', strtotime($target['expires_at'])) : '') ?>">
+                        </label>
+                        <button type="submit" class="btn"><?= e(t('set')) ?></button>
+                    </form>
+                    <?php if (!empty($target['expires_at'])): ?>
+                        <form method="post">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="set_expiry">
+                            <input type="hidden" name="mode" value="clear">
+                            <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                            <button type="submit" class="btn btn-ghost"><?= e(t('remove_time_limit')) ?></button>
+                        </form>
+                    <?php endif; ?>
+                    <p class="hint"><?= e(t('expiry_hint')) ?></p>
+                </fieldset>
+
                 <?php if ($target['status'] === 'active'): ?>
                     <form method="post" class="form-inline" data-confirm="<?= e(t('confirm_disable_user')) ?>">
                         <?= csrf_field() ?>
@@ -384,6 +463,17 @@ render_header(t('nav_users'));
                 <?php endforeach; ?>
             </select>
         </label>
+        <div class="field-group">
+            <label><?= e(t('valid_for')) ?>
+                <input type="number" name="expiry_amount" min="1" max="3650" placeholder="<?= e(t('no_time_limit')) ?>">
+            </label>
+            <label>&nbsp;
+                <select name="expiry_unit">
+                    <option value="days"><?= e(t('unit_days')) ?></option>
+                    <option value="hours"><?= e(t('unit_hours')) ?></option>
+                </select>
+            </label>
+        </div>
         <div><button type="submit" class="btn btn-primary"><?= e(t('create')) ?></button></div>
     </form>
 </section>
@@ -417,9 +507,14 @@ render_header(t('nav_users'));
                 <td><?= (int) $row['device_count'] ?></td>
                 <td><?= e(time_ago($row['last_handshake'])) ?></td>
                 <td>
-                    <span class="badge <?= $row['status'] === 'active' ? 'badge-ok' : 'badge-warn' ?>">
-                        <?= e($row['status'] === 'active' ? t('active') : t('disabled')) ?>
-                    </span>
+                    <?php if ($row['status'] !== 'active'): ?>
+                        <span class="badge badge-warn"><?= e(t('disabled')) ?></span>
+                    <?php elseif (user_is_expired($row)): ?>
+                        <?= expiry_badge($row) ?>
+                    <?php else: ?>
+                        <span class="badge badge-ok"><?= e(t('active')) ?></span>
+                        <?= expiry_badge($row) ?>
+                    <?php endif; ?>
                 </td>
             </tr>
         <?php endforeach; ?>

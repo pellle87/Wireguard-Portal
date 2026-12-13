@@ -12,7 +12,7 @@ if ($pendingId === 0 || (int) ($_SESSION['pending_expires'] ?? 0) < time()) {
 
 $user = db_one('SELECT * FROM users WHERE id = ?', [$pendingId]);
 
-if ($user === null || $user['status'] !== 'active') {
+if ($user === null || account_block_reason($user) !== null) {
     unset($_SESSION['pending_uid']);
     redirect('login.php');
 }

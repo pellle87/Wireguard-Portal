@@ -57,6 +57,15 @@ render_header(t('nav_devices'));
     <span class="muted"><?= e(t('devices_used', ['n' => count($devices), 'max' => $maxDevices])) ?></span>
 </div>
 
+<?php if (!empty($user['expires_at'])): ?>
+    <div class="alert alert-warning">
+        <?= e(t('your_account_expires', [
+            'date' => format_datetime($user['expires_at']),
+            'time' => expiry_remaining((string) $user['expires_at']),
+        ])) ?>
+    </div>
+<?php endif; ?>
+
 <?php if (!wg_is_ready()): ?>
     <div class="alert alert-warning"><?= e(t('server_not_ready')) ?></div>
 <?php endif; ?>

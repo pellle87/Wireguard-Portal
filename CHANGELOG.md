@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.05 – 2026-12-13
+
+- **Time-limited accounts**: an account can be valid for N hours or days, until a given date and time, or without a limit. This can be set on any user (local or Microsoft 365) and when creating a local user.
+- When the time runs out, sign-in is blocked, open sessions end and the user's peers are removed within about a second. The long-polling agent is woken, and the event is logged as `user_expired`. Devices are kept, so extending the time restores access.
+- Users see how long their account is valid on *My devices*. The admin user list shows *Expires in …* / *Expired* badges.
+- One shared check (`account_block_reason`) now handles disabled and expired accounts for every sign-in method.
+
 ## 0.04 – 2026-12-13
 
 - **Live updates via long polling**: the agent keeps a request open to the portal (`action=wait`), and the portal answers as soon as the configuration changes. Changes reach the WireGuard server within about a second instead of up to 30 seconds. The connection still only goes out from the WireGuard host.

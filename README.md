@@ -33,7 +33,8 @@ Users sign in, and their first VPN connection is created automatically. They can
 - **Firewall per network**: ordered allow/block rules (destination, protocol, ports) plus a default action. The agent enforces them with iptables on the WireGuard host.
 - **Access profiles**: a profile sets which networks a group may use and how many devices each user may have. Profiles map to Entra groups, so you can for example give only the IT group the Management network.
 - **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
-- **Admin**: overview, users (disable, enable, delete, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
+- **Time-limited accounts**: make an account valid for a number of hours or days, or until a given date, for example for consultants or temporary staff. When the time is up, sign-in is blocked and the user's VPN connections are turned off within seconds. Devices are kept, so extending the time restores access.
+- **Admin**: overview, users (disable, enable, delete, set validity, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
 - **WireGuard on the same host or a separate host**: the same agent script runs inside the Docker container or on any Linux server.
 - **Live updates**: changes made in the portal reach the WireGuard server within about a second, through long polling. The WireGuard host needs no inbound management port.
 - **Signed releases and in-app updates**: release packages are signed with **Ed25519 and ML-DSA-65** (post-quantum). The admin UI shows when a new version is available and installs it after verifying both signatures.
@@ -50,6 +51,8 @@ Users sign in, and their first VPN connection is created automatically. They can
 | Admin overview | Users |
 | ![Networks and firewall](docs/screenshots/admin-network-firewall.png) | ![Access profiles](docs/screenshots/admin-profiles.png) |
 | Network with firewall rules | Access profile mapped to an Entra group |
+| ![Time-limited account](docs/screenshots/admin-user-expiry.png) | |
+| Account valid for a limited time | |
 | ![Dark mode – devices](docs/screenshots/dark-my-devices.png) | ![Dark mode – firewall](docs/screenshots/dark-admin-network-firewall.png) |
 | Dark mode | Dark mode – networks & firewall |
 
@@ -87,6 +90,7 @@ The agent checks everything it receives strictly before applying it. A compromis
 | Device added, deleted or disabled; user disabled or deleted | ~1 second |
 | Firewall rules, default action, NAT | ~1 second |
 | New network, listen port, profile/network assignment | ~1 second |
+| Time-limited account expires | ~1 second after the expiry time |
 | Account disabled/deleted in Microsoft 365 | at the next sync (every 5 minutes by default, configurable), then ~1 second |
 | Client routes (split/full tunnel) or DNS of a network | when the user downloads the configuration again (these live in the client config) |
 
@@ -320,6 +324,24 @@ The sync runs every 5 minutes by default (configurable down to 1 minute); it is 
 - is no longer a member of the access group.
 
 As a safety measure, the sync stops without removing anyone if the access group suddenly returns zero members.
+
+## Time-limited accounts
+
+Under **Admin → Users → (user)**, set **Valid until**:
+
+- **Valid for** N hours or days, counted from now, or
+- **until a date and time**, or
+- **Remove time limit**.
+
+The validity can also be set when creating a local user, and it works for Microsoft 365 accounts too. The Entra sync never changes it.
+
+When the time runs out:
+
+- the user can no longer sign in, and any open session ends,
+- the user's peers are removed from the WireGuard server within about a second (the waiting agent is woken),
+- the event is written to the audit log as `user_expired`.
+
+The account and its devices are kept, so setting a new time restores access with the same configurations. Users see the remaining time on their *My devices* page, and the user list shows *Expires in …* and *Expired* badges.
 
 ## Networks, firewall and profiles
 
