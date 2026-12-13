@@ -62,4 +62,5 @@ jobs:
           WGPORTAL_DB_PASS: test
           WGPORTAL_APP_KEY: base64:dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ=
           WGPORTAL_BASE_URL: https://vpn.example.com
+          WGPORTAL_DEBUG: "1"
         run: php tests/db_test.php

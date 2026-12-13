@@ -91,6 +91,17 @@ function check_schema(string $scenario): void
     check("$scenario: one network", (int) db_value('SELECT COUNT(*) FROM networks') >= 1);
 }
 
+set_exception_handler(function (Throwable $e): void {
+    $message = get_class($e) . ': ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine();
+    echo 'FATAL ' . $message . PHP_EOL;
+
+    if (getenv('GITHUB_ACTIONS') === 'true') {
+        echo '::error title=Uncaught exception::' . str_replace(["\r", "\n"], ' ', $message) . PHP_EOL;
+    }
+
+    exit(1);
+});
+
 // Bootstrapping migrates whatever database it connects to; start clean afterwards.
 require dirname(__DIR__) . '/src/bootstrap.php';
 
