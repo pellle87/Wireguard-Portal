@@ -47,6 +47,7 @@ if (is_post()) {
             setting_set('wg_listen_port', (string) $port);
             setting_set('wg_mtu', $mtu);
             setting_set('wg_server_pubkey_manual', $manualKey);
+            wg_bump_config_version();
         }
     }
 

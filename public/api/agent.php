@@ -6,8 +6,13 @@ declare(strict_types=1);
  *   GET  ?action=interface  -> interface addresses (one per network) and listen port
  *   GET  ?action=firewall   -> firewall rules per network
  *   GET  ?action=peers      -> peer list (only [Peer] sections)
+ *   GET  ?action=wait&version=N&timeout=S
+ *                           -> long polling: answers "version=X" as soon as
+ *                              the configuration changes (or after S seconds)
  *   POST ?action=report     -> server public key + "wg show <if> dump"
  */
+
+define('WGPORTAL_NO_SESSION', true);
 
 require dirname(__DIR__, 2) . '/src/bootstrap.php';
 
@@ -53,6 +58,21 @@ setting_set('agent_last_ip', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
 
 $action = get_str('action', 20);
 header('Content-Type: text/plain; charset=utf-8');
+
+if ($action === 'wait') {
+    $known = (int) get_str('version', 20);
+    $timeout = max(1, min(50, get_int('timeout') ?: 25));
+
+    setting_set('agent_live_seen', date('Y-m-d H:i:s'));
+    set_time_limit($timeout + 15);
+
+    // Make sure proxies do not buffer the (tiny) answer.
+    header('X-Accel-Buffering: no');
+
+    $version = wg_wait_for_change($known, $timeout);
+    echo 'version=' . $version . "\n";
+    exit;
+}
 
 if ($action === 'interface') {
     echo wg_interface_export();

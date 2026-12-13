@@ -22,6 +22,7 @@ function settings_defaults(): array
         'agent_last_seen' => '',
         'agent_last_ip' => '',
         'agent_config_version' => '0',
+        'agent_live_seen' => '',
 
         'update_cache' => '',
         'update_last_check' => '',

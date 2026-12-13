@@ -35,6 +35,7 @@ if [[ "${WGPORTAL_LOCAL_AGENT:-0}" == "1" ]]; then
         export AGENT_TOKEN="$WGPORTAL_LOCAL_AGENT_TOKEN"
         export WG_IF="${WG_IF:-wg0}"
         export INTERVAL="${WG_AGENT_INTERVAL:-30}"
+        export LONG_POLL="${WG_LONG_POLL:-1}"
         export ENABLE_NAT="${WG_ENABLE_NAT:-1}"
         export WAN_IF="${WG_WAN_IF:-}"
         export WGPORTAL_AGENT_CONFIG=/nonexistent

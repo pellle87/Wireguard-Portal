@@ -113,7 +113,7 @@ function entra_sync(): string
         }
     }
 
-    if ($changedPeers) {
+    if ($changedPeers || $updated > 0) {
         wg_bump_config_version();
     }
 

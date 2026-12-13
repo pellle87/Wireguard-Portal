@@ -33,7 +33,11 @@ if (getenv('WGPORTAL_DEBUG') !== '1') {
 
 if (PHP_SAPI !== 'cli') {
     send_security_headers();
-    start_session();
+
+    // Machine endpoints (the agent API) do not use cookies or sessions.
+    if (!defined('WGPORTAL_NO_SESSION')) {
+        start_session();
+    }
 }
 
 db_migrate();

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.04 – 2026-12-13
+
+- **Live updates via long polling**: the agent keeps a request open to the portal (`action=wait`), and the portal answers as soon as the configuration changes. Changes reach the WireGuard server within about a second instead of up to 30 seconds. The connection still only goes out from the WireGuard host.
+- The agent falls back to polling every `INTERVAL` seconds if long polling is unavailable. It can be turned off with `LONG_POLL=0` (`WG_LONG_POLL=0` in Docker).
+- Admin → Overview shows whether live updates are active.
+- Changes that previously did not notify the agent now do: manual profile override per user, WireGuard settings (listen port), role/profile changes from the Microsoft 365 sync and at sign-in.
+- The agent API no longer starts PHP sessions.
+- README: how long polling works, how fast changes take effect, and a note on reverse-proxy timeouts.
+
 ## 0.03 – 2026-12-13
 
 - **Dark mode**: light, dark or automatic (follows the operating system). Switch with the button in the top bar or under My profile. The choice is saved per user, and in a cookie on the sign-in page.

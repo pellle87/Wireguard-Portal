@@ -3,6 +3,7 @@ PORTAL_URL=https://vpn.example.com
 AGENT_TOKEN=paste-token-from-admin-settings
 WG_IF=wg0
 INTERVAL=30
+LONG_POLL=1
 ENABLE_NAT=1
 WAN_IF=
 CURL_EXTRA=

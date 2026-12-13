@@ -225,7 +225,41 @@ function device_filename(array $device): string
 
 function wg_bump_config_version(): void
 {
-    setting_set('agent_config_version', (string) ((int) setting('agent_config_version') + 1));
+    db_exec(
+        "INSERT INTO settings (k, v, encrypted) VALUES ('agent_config_version', '1', 0) "
+        . "ON DUPLICATE KEY UPDATE v = CAST(v AS UNSIGNED) + 1"
+    );
+    settings_all(true);
+}
+
+/**
+ * Current configuration version, read directly from the database so that a
+ * long-polling request sees changes made by other requests.
+ */
+function wg_config_version(): int
+{
+    return (int) db_value("SELECT v FROM settings WHERE k = 'agent_config_version'");
+}
+
+/**
+ * Long polling for the agent: returns as soon as the configuration version
+ * differs from $known, or after $timeout seconds.
+ */
+function wg_wait_for_change(int $known, int $timeout): int
+{
+    $deadline = microtime(true) + $timeout;
+
+    do {
+        $current = wg_config_version();
+
+        if ($current !== $known) {
+            return $current;
+        }
+
+        usleep(500000);
+    } while (microtime(true) < $deadline && connection_status() === CONNECTION_NORMAL);
+
+    return wg_config_version();
 }
 
 /**

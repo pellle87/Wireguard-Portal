@@ -11,6 +11,12 @@
 #   3. fetches the peer list and applies it with "wg syncconf"
 #   4. reports handshakes and traffic back to the portal
 #
+# Between runs the agent keeps a long-polling request open to the portal
+# ("action=wait"). The portal answers as soon as something changes, so
+# changes reach the WireGuard server within about a second, while the
+# connection still only goes out from this host. If long polling is not
+# available, the agent falls back to running every INTERVAL seconds.
+#
 # The firewall fails closed: the interface is never brought up before the
 # firewall has been applied once.
 #
@@ -23,7 +29,8 @@
 #   PORTAL_URL=https://vpn.example.com      (URL to the portal's public/ folder)
 #   AGENT_TOKEN=xxxxxxxx
 #   WG_IF=wg0
-#   INTERVAL=30
+#   INTERVAL=30                              (max seconds between runs)
+#   LONG_POLL=1                              (0 = plain polling every INTERVAL)
 #   ENABLE_NAT=1                             (0 = never masquerade, route instead)
 #   WAN_IF=                                  (empty = interface of the default route)
 #   CURL_EXTRA=                              (e.g. --cacert /path/ca.pem)
@@ -41,6 +48,7 @@ PORTAL_URL="${PORTAL_URL:?PORTAL_URL is not set}"
 AGENT_TOKEN="${AGENT_TOKEN:?AGENT_TOKEN is not set}"
 WG_IF="${WG_IF:-wg0}"
 INTERVAL="${INTERVAL:-30}"
+LONG_POLL="${LONG_POLL:-1}"
 ENABLE_NAT="${ENABLE_NAT:-1}"
 WAN_IF="${WAN_IF:-}"
 CURL_EXTRA="${CURL_EXTRA:-}"
@@ -60,6 +68,11 @@ KEY_RE='[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]='
 IPV4_RE='([0-9]{1,3}\.){3}[0-9]{1,3}'
 CIDR_RE="${IPV4_RE}/[0-9]{1,2}"
 PORTS_RE='[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,14}'
+
+if [[ ! "$INTERVAL" =~ ^[0-9]{1,4}$ ]] || [[ "$INTERVAL" -lt 1 ]]; then
+    echo "Invalid INTERVAL" >&2
+    exit 1
+fi
 
 if [[ ! "$WG_IF" =~ ^[a-zA-Z0-9_-]{1,15}$ ]]; then
     echo "Invalid WG_IF" >&2
@@ -493,13 +506,58 @@ cmd_once() {
     report
 }
 
+# Waits until the portal reports a configuration change or $INTERVAL seconds
+# have passed. Prints the portal's configuration version (or nothing if long
+# polling failed, in which case the caller falls back to sleeping).
+wait_for_change() {
+    local known="$1"
+    local answer
+
+    answer="$(portal --max-time $((INTERVAL + 20)) \
+        "$PORTAL_URL/api/agent.php?action=wait&version=${known}&timeout=${INTERVAL}" 2> /dev/null)" || return 1
+
+    if [[ "$answer" =~ ^version=([0-9]{1,18})$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+        return 0
+    fi
+
+    return 1
+}
+
 cmd_run() {
+    local version="-1"
+    local next
+    local started
+    local elapsed
+
     require_tools
-    log "starting (interface $WG_IF, interval ${INTERVAL}s)"
+    log "starting (interface $WG_IF, interval ${INTERVAL}s, long polling $([[ "$LONG_POLL" == "1" ]] && echo on || echo off))"
 
     while true; do
+        if [[ "$LONG_POLL" == "1" ]]; then
+            started=$SECONDS
+
+            if next="$(wait_for_change "$version")"; then
+                if [[ "$next" != "$version" ]] && [[ "$version" != "-1" ]]; then
+                    log "change detected (version $next)"
+                fi
+
+                version="$next"
+            else
+                # Portal unreachable or too old for long polling: do not spin.
+                elapsed=$((SECONDS - started))
+
+                if [[ $elapsed -lt $INTERVAL ]]; then
+                    sleep $((INTERVAL - elapsed))
+                fi
+            fi
+        fi
+
         cmd_once || log "sync failed"
-        sleep "$INTERVAL"
+
+        if [[ "$LONG_POLL" != "1" ]]; then
+            sleep "$INTERVAL"
+        fi
     done
 }
 

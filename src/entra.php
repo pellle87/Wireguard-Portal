@@ -364,6 +364,12 @@ function entra_provision_user(array $claims): array
             'UPDATE users SET username = ?, display_name = ?, email = ?, role = ?, auto_profile_id = ? WHERE id = ?',
             [$username, $displayName, $email, $role, $autoProfile, $id]
         );
+
+        $previousProfile = $existing['auto_profile_id'] === null ? null : (int) $existing['auto_profile_id'];
+
+        if ($previousProfile !== $autoProfile) {
+            wg_bump_config_version();
+        }
     }
 
     return db_one('SELECT * FROM users WHERE id = ?', [$id]) ?? throw new RuntimeException('User vanished.');

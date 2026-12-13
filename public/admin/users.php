@@ -93,6 +93,7 @@ if (is_post()) {
             case 'set_profile':
                 $profileId = post_int('profile_id') ?: null;
                 db_exec('UPDATE users SET profile_id = ? WHERE id = ?', [$profileId, $id]);
+                wg_bump_config_version();
                 audit('user_profile_set', $target['username'] . ' profile=' . ($profileId ?? 'auto'), $id);
                 flash('success', t('saved'));
                 break;

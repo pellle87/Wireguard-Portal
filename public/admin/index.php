@@ -32,6 +32,8 @@ $stats = [
 
 $agentSeen = setting('agent_last_seen');
 $agentOnline = $agentSeen !== '' && strtotime($agentSeen) > time() - 120;
+$liveSeen = setting('agent_live_seen');
+$agentLive = $liveSeen !== '' && strtotime($liveSeen) > time() - 120;
 $job = db_one("SELECT * FROM jobs WHERE name = 'entra_sync'");
 
 render_header(t('nav_admin'));
@@ -67,6 +69,10 @@ render_header(t('nav_admin'));
             <dd>
                 <span class="badge <?= $agentOnline ? 'badge-ok' : 'badge-warn' ?>"><?= e($agentOnline ? t('online') : t('offline')) ?></span>
                 <span class="muted small"><?= e(time_ago($agentSeen ?: null)) ?> <?= e(setting('agent_last_ip')) ?></span>
+            </dd>
+            <dt><?= e(t('live_updates')) ?></dt>
+            <dd>
+                <span class="badge <?= $agentLive ? 'badge-ok' : 'badge-warn' ?>"><?= e($agentLive ? t('live_on') : t('live_off')) ?></span>
             </dd>
             <dt><?= e(t('endpoint')) ?></dt><dd class="mono"><?= e(setting('wg_endpoint_host') !== '' ? wg_endpoint() : '–') ?></dd>
             <dt><?= e(t('networks')) ?></dt>

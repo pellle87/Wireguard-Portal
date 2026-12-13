@@ -35,6 +35,7 @@ Users sign in, and their first VPN connection is created automatically. They can
 - **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
 - **Admin**: overview, users (disable, enable, delete, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
 - **WireGuard on the same host or a separate host**: the same agent script runs inside the Docker container or on any Linux server.
+- **Live updates**: changes made in the portal reach the WireGuard server within about a second, through long polling. The WireGuard host needs no inbound management port.
 - **Signed releases and in-app updates**: release packages are signed with **Ed25519 and ML-DSA-65** (post-quantum). The admin UI shows when a new version is available and installs it after verifying both signatures.
 - Light and dark mode (automatic or chosen per user), Swedish and English UI.
 - Everything is served locally: jQuery and all assets ship with the portal, and no CDNs are used. No OS cron jobs are needed.
@@ -66,7 +67,11 @@ Users sign in, and their first VPN connection is created automatically. They can
                         └──────────────────────────────┘
 ```
 
-The **agent** connects out to the portal every 30 seconds, so the WireGuard host needs no inbound management port. Each run, the agent:
+The **agent** runs on the WireGuard host and only makes outgoing HTTPS connections to the portal, so the WireGuard host needs no inbound management port.
+
+The agent keeps a **long-polling** request open to the portal. The portal answers the moment something changes (a new device, a disabled user, a firewall rule), and the agent applies the change right away. Even when nothing changes, the agent runs at least every `INTERVAL` seconds (30 by default) to report handshakes and traffic. If long polling is unavailable, for example when a proxy cuts the connection, the agent falls back to plain polling every `INTERVAL` seconds.
+
+Each run, the agent:
 
 1. fetches the interface addresses (one per tunnel network) and the listen port
 2. fetches the firewall rules and loads them atomically into its own chains (`WGPORTAL-FWD`, `WGPORTAL-IN`, `WGPORTAL-NAT`)
@@ -74,6 +79,20 @@ The **agent** connects out to the portal every 30 seconds, so the WireGuard host
 4. reports handshakes and traffic back to the portal
 
 The agent checks everything it receives strictly before applying it. A compromised portal therefore cannot run commands on the WireGuard host or give a peer more than its own `/32`. The firewall fails closed: the tunnel is never brought up before the rules have been loaded.
+
+### How fast changes take effect
+
+| Change | Takes effect |
+|---|---|
+| Device added, deleted or disabled; user disabled or deleted | ~1 second |
+| Firewall rules, default action, NAT | ~1 second |
+| New network, listen port, profile/network assignment | ~1 second |
+| Account disabled/deleted in Microsoft 365 | at the next sync (every 5 minutes by default, configurable), then ~1 second |
+| Client routes (split/full tunnel) or DNS of a network | when the user downloads the configuration again (these live in the client config) |
+
+**Admin → Overview** shows whether live updates are active.
+
+> **Reverse proxy:** a long-polling request stays open for up to `INTERVAL` seconds. Keep the proxy's read timeout above that; 60 seconds, the default in Nginx and Nginx Proxy Manager, works with the default `INTERVAL=30`.
 
 ## Installation
 
@@ -206,7 +225,7 @@ Then [install the agent](#installing-the-agent-on-a-wireguard-host) on the WireG
 | `WGPORTAL_TRUSTED_PROXIES` | Comma-separated reverse-proxy IPs whose `X-Forwarded-For` header is trusted |
 | `WGPORTAL_LOCAL_AGENT` | `1` = run the WireGuard agent inside the container |
 | `WGPORTAL_LOCAL_AGENT_TOKEN` | Token for the built-in agent (only accepted from 127.0.0.1) |
-| `WG_ENABLE_NAT`, `WG_WAN_IF`, `WG_AGENT_INTERVAL` | Options for the built-in agent |
+| `WG_ENABLE_NAT`, `WG_WAN_IF`, `WG_AGENT_INTERVAL`, `WG_LONG_POLL` | Options for the built-in agent (`WG_LONG_POLL=0` turns live updates off) |
 | `TZ` | Time zone, e.g. `Europe/Stockholm` |
 
 ### Manual installation (without Docker)
@@ -254,6 +273,7 @@ PORTAL_URL=https://vpn.example.com
 AGENT_TOKEN=<token from Admin → Settings → Agent>
 WG_IF=wg0
 INTERVAL=30
+LONG_POLL=1
 ENABLE_NAT=1
 WAN_IF=
 EOF
@@ -279,7 +299,7 @@ The agent reports the server's public key to the portal automatically. The agent
 5. Under **Admin → Access profiles**, choose which networks each profile may use, and optionally map profiles to Entra groups.
 6. Optionally, configure Microsoft 365 (next section).
 
-When **Overview** shows the agent as *Online* and a server public key, users can start downloading configurations.
+When **Overview** shows the agent as *Online*, live updates as *Active* and a server public key, users can start downloading configurations.
 
 ## Microsoft 365 / Entra ID
 
@@ -293,7 +313,7 @@ When **Overview** shows the agent as *Online* and a server public key, users can
    - **Admin group** (optional): members become portal administrators.
 6. Click **Test Graph connection**.
 
-The sync runs every 5 minutes by default; it is triggered by the agent's polling. A user is removed from the portal, together with their VPN peers, when the account:
+The sync runs every 5 minutes by default (configurable down to 1 minute); it is triggered by the agent. A user is removed from the portal, together with their VPN peers, when the account:
 
 - is disabled in Entra or on-prem AD,
 - is deleted, or
@@ -320,7 +340,7 @@ As a safety measure, the sync stops without removing anyone if the access group 
 - Destinations are IPv4 addresses or CIDRs. Ports apply to TCP or UDP, e.g. `443`, `80,443` or `8000-8100`.
 - Rules apply both to traffic routed through the WireGuard host (FORWARD) and to traffic aimed at the host itself (INPUT).
 - When a user's profile no longer includes a network, their devices in that network are turned off on the server.
-- Changes to client routes or DNS only take effect when the user downloads the configuration again. Firewall changes take effect within one agent interval.
+- Changes to client routes or DNS only take effect when the user downloads the configuration again. Firewall changes take effect within about a second.
 
 ## Updates
 
