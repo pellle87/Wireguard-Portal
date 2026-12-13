@@ -12,6 +12,10 @@ function settings_defaults(): array
         'default_lang' => 'sv',
         'local_login_enabled' => '1',
         'local_require_mfa' => '0',
+        'login_max_per_account' => '5',
+        'login_max_per_ip' => '20',
+        'login_window_minutes' => '15',
+        'trusted_proxies' => '',
 
         'wg_endpoint_host' => '',
         'wg_listen_port' => '51820',

@@ -423,9 +423,15 @@ if ($detailId > 0) {
                         <td><?= e(time_ago($device['last_handshake_at'])) ?><br><span class="small muted"><?= e($device['last_endpoint']) ?></span></td>
                         <td class="small">↓ <?= e(format_bytes((int) $device['rx_bytes'])) ?> ↑ <?= e(format_bytes((int) $device['tx_bytes'])) ?></td>
                         <td>
-                            <span class="badge <?= (int) $device['enabled'] === 1 ? 'badge-ok' : 'badge-warn' ?>">
-                                <?= e((int) $device['enabled'] === 1 ? t('active') : t('disabled')) ?>
-                            </span>
+                            <?php if ((int) $device['enabled'] === 0): ?>
+                                <span class="badge badge-warn"><?= e(t('disabled')) ?></span>
+                            <?php elseif (account_block_reason($target) !== null): ?>
+                                <span class="badge badge-warn" title="<?= e(t('tunnel_off_user_hint')) ?>"><?= e(t('tunnel_off_user')) ?></span>
+                            <?php elseif (!device_allowed($device, $allowedMap)): ?>
+                                <span class="badge badge-warn"><?= e(t('tunnel_off')) ?></span>
+                            <?php else: ?>
+                                <span class="badge badge-ok"><?= e(t('active')) ?></span>
+                            <?php endif; ?>
                         </td>
                         <td class="right nowrap">
                             <form method="post" class="inline">

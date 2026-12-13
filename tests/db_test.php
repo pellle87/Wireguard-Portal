@@ -269,5 +269,40 @@ check('jobs: upsert', db_value("SELECT last_message FROM jobs WHERE name = 'entr
 record_failed_login('someone');
 check('auth: login attempts recorded', (int) db_value('SELECT COUNT(*) FROM login_attempts') === 1);
 
+// Brute-force limits from settings.
+setting_set('login_max_per_account', '3');
+setting_set('login_max_per_ip', '100');
+setting_set('login_window_minutes', '10');
+check('auth: not blocked below limit', !login_throttled('someone'));
+record_failed_login('someone');
+record_failed_login('someone');
+check('auth: blocked at limit', login_throttled('someone'));
+check('auth: block listed', count(array_filter(login_blocks(), fn ($b) => $b['value'] === 'someone')) === 1);
+check('auth: block audited', (int) db_value("SELECT COUNT(*) FROM audit_log WHERE action = 'login_blocked'") === 1);
+login_unblock('account', 'someone');
+check('auth: unblocked', !login_throttled('someone'));
+
+// Client IP behind trusted proxies.
+check('ip: IPv4 CIDR match', ip_matches('172.18.0.5', '172.18.0.0/16') && !ip_matches('172.19.0.5', '172.18.0.0/16'));
+check('ip: IPv6 CIDR match', ip_matches('2001:db8::1', '2001:db8::/32') && !ip_matches('2001:db9::1', '2001:db8::/32'));
+check('ip: single address', ip_matches('10.0.0.1', '10.0.0.1') && !ip_matches('10.0.0.2', '10.0.0.1'));
+check('ip: proxy list validation', normalize_proxy_list('10.10.100.10, 172.18.0.0/16') !== null && normalize_proxy_list('10.0.0.0/33') === null);
+
+$_SERVER['REMOTE_ADDR'] = '10.10.100.10';
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.7';
+setting_set('trusted_proxies', '');
+check('ip: untrusted proxy is not believed', client_ip() === '10.10.100.10');
+setting_set('trusted_proxies', '10.10.100.10');
+check('ip: trusted proxy gives client IP', client_ip() === '198.51.100.7');
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '6.6.6.6, 198.51.100.7';
+check('ip: spoofed left-most entry ignored', client_ip() === '198.51.100.7');
+setting_set('trusted_proxies', '10.10.100.10, 172.18.0.0/16');
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '198.51.100.7, 172.18.0.3';
+check('ip: chained proxies skipped', client_ip() === '198.51.100.7');
+unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+$_SERVER['HTTP_X_REAL_IP'] = '203.0.113.9';
+check('ip: X-Real-IP fallback', client_ip() === '203.0.113.9');
+unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_REAL_IP']);
+
 echo PHP_EOL . ($failures === 0 ? 'ALL TESTS PASSED' : $failures . ' TEST(S) FAILED') . PHP_EOL;
 exit($failures === 0 ? 0 : 1);

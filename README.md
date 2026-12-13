@@ -226,7 +226,7 @@ Then [install the agent](#installing-the-agent-on-a-wireguard-host) on the WireG
 | `WGPORTAL_DB_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASS` | Database connection |
 | `WGPORTAL_APP_KEY` | `base64:` + 32 random bytes. Encrypts secrets – never change it after installation. |
 | `WGPORTAL_BASE_URL` | Public URL of the portal. Used for the Entra redirect URI and as the passkey origin. |
-| `WGPORTAL_TRUSTED_PROXIES` | Comma-separated reverse-proxy IPs whose `X-Forwarded-For` header is trusted |
+| `WGPORTAL_TRUSTED_PROXIES` | Comma-separated reverse-proxy IPs/CIDRs whose `X-Forwarded-For` header is trusted (can also be set in the web UI) |
 | `WGPORTAL_LOCAL_AGENT` | `1` = run the WireGuard agent inside the container |
 | `WGPORTAL_LOCAL_AGENT_TOKEN` | Token for the built-in agent (only accepted from 127.0.0.1) |
 | `WG_ENABLE_NAT`, `WG_WAN_IF`, `WG_AGENT_INTERVAL`, `WG_LONG_POLL` | Options for the built-in agent (`WG_LONG_POLL=0` turns live updates off) |
@@ -397,7 +397,10 @@ The public signing keys are in [`keys/`](keys/).
 
 - Client private keys, preshared keys, TOTP secrets and the Entra client secret are encrypted at rest (libsodium `secretbox`).
 - Only the device owner can view or download a configuration. Administrators can't.
-- Passwords are hashed with Argon2id. Logins are rate-limited, and the session is regenerated on login.
+- Disabling a user (or an account expiring) turns off all of the user's tunnels on the server within seconds. Enabling the user again restores the same configurations.
+- Passwords are hashed with Argon2id, and the session is regenerated on login.
+- **Brute-force protection**: failed password, TOTP and passkey attempts are counted per account and per IP address. The limits are set under **Admin → Settings → Sign-in protection and proxy** (default 5 per account / 20 per IP within 15 minutes). Blocked accounts and IPs are listed there and can be unblocked, and every block is written to the audit log.
+- **Real client IP behind a reverse proxy**: add your proxy (e.g. Nginx Proxy Manager, as IP or CIDR) under the same settings. The portal then reads the client address from `X-Forwarded-For` (right to left, skipping trusted proxies, so a forged left-most entry is ignored) or `X-Real-IP`. The settings page shows which IP the portal sees and warns when a proxy is not trusted yet.
 - Every form is protected by a CSRF token, and a strict Content-Security-Policy is set (no inline scripts).
 - The agent validates every peer, firewall and interface line with strict patterns before applying it.
 - Releases are signed with two independent algorithms: Ed25519 and ML-DSA-65.

@@ -71,19 +71,136 @@ function is_https(): bool
  */
 function client_ip(): string
 {
-    $remote = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-    $trusted = config()['trusted_proxies'] ?? [];
+    $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+    $cached = $remote;
 
-    if (in_array($remote, $trusted, true) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-        $parts = array_map('trim', explode(',', (string) $_SERVER['HTTP_X_FORWARDED_FOR']));
-        $candidate = end($parts);
+    if (!ip_is_trusted_proxy($remote)) {
+        return $cached;
+    }
 
-        if (filter_var($candidate, FILTER_VALIDATE_IP)) {
-            return $candidate;
+    // Walk X-Forwarded-For from the right (closest hop) and skip our own
+    // proxies; the first address that is not a trusted proxy is the client.
+    $forwarded = (string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+
+    if ($forwarded !== '') {
+        $hops = array_reverse(array_map('trim', explode(',', $forwarded)));
+
+        foreach ($hops as $hop) {
+            if (!filter_var($hop, FILTER_VALIDATE_IP)) {
+                break;
+            }
+
+            $cached = $hop;
+
+            if (!ip_is_trusted_proxy($hop)) {
+                break;
+            }
+        }
+
+        return $cached;
+    }
+
+    $realIp = trim((string) ($_SERVER['HTTP_X_REAL_IP'] ?? ''));
+
+    if (filter_var($realIp, FILTER_VALIDATE_IP)) {
+        $cached = $realIp;
+    }
+
+    return $cached;
+}
+
+/**
+ * Trusted reverse proxies from config/environment and from the admin settings.
+ * Entries are IP addresses or CIDR ranges (IPv4 or IPv6).
+ */
+function trusted_proxies(): array
+{
+    $entries = config()['trusted_proxies'] ?? [];
+
+    try {
+        $fromSettings = setting('trusted_proxies');
+    } catch (Throwable $e) {
+        $fromSettings = '';
+    }
+
+    $entries = array_merge($entries, preg_split('/[\s,]+/', $fromSettings, -1, PREG_SPLIT_NO_EMPTY) ?: []);
+
+    return array_values(array_unique(array_filter(array_map('trim', $entries))));
+}
+
+function ip_is_trusted_proxy(string $ip): bool
+{
+    foreach (trusted_proxies() as $entry) {
+        if (ip_matches($ip, $entry)) {
+            return true;
         }
     }
 
-    return $remote;
+    return false;
+}
+
+/**
+ * True if $ip equals $entry or lies inside the CIDR range $entry.
+ */
+function ip_matches(string $ip, string $entry): bool
+{
+    $address = @inet_pton($ip);
+
+    if ($address === false) {
+        return false;
+    }
+
+    if (!str_contains($entry, '/')) {
+        $single = @inet_pton($entry);
+
+        return $single !== false && $single === $address;
+    }
+
+    [$network, $prefix] = explode('/', $entry, 2);
+    $networkBinary = @inet_pton($network);
+
+    if ($networkBinary === false || strlen($networkBinary) !== strlen($address) || !ctype_digit($prefix)) {
+        return false;
+    }
+
+    $prefix = (int) $prefix;
+
+    if ($prefix > strlen($address) * 8) {
+        return false;
+    }
+
+    $fullBytes = intdiv($prefix, 8);
+    $remainingBits = $prefix % 8;
+
+    if (substr($address, 0, $fullBytes) !== substr($networkBinary, 0, $fullBytes)) {
+        return false;
+    }
+
+    if ($remainingBits === 0) {
+        return true;
+    }
+
+    $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
+
+    return (ord($address[$fullBytes]) & $mask) === (ord($networkBinary[$fullBytes]) & $mask);
+}
+
+/**
+ * Validates a list of IPs/CIDRs for the trusted proxy setting.
+ */
+function normalize_proxy_list(string $input): ?string
+{
+    $entries = preg_split('/[\s,]+/', trim($input), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+    foreach ($entries as $entry) {
+        $ip = str_contains($entry, '/') ? explode('/', $entry, 2)[0] : $entry;
+
+        if (!filter_var($ip, FILTER_VALIDATE_IP) || !ip_matches($ip, $entry)) {
+            return null;
+        }
+    }
+
+    return implode(', ', $entries);
 }
 
 function send_security_headers(): void

@@ -95,6 +95,37 @@ if (is_post()) {
         redirect('admin/settings.php#entra');
     }
 
+    if ($section === 'security') {
+        $perAccount = post_int('login_max_per_account');
+        $perIp = post_int('login_max_per_ip');
+        $minutes = post_int('login_window_minutes');
+        $proxies = normalize_proxy_list(post_str('trusted_proxies', 2000));
+
+        if ($perAccount < 1 || $perAccount > 100 || $perIp < 1 || $perIp > 1000 || $minutes < 1 || $minutes > 1440) {
+            $errors[] = t('invalid_login_limits');
+        }
+
+        if ($proxies === null) {
+            $errors[] = t('invalid_proxies');
+        }
+
+        if ($errors === []) {
+            setting_set('login_max_per_account', (string) $perAccount);
+            setting_set('login_max_per_ip', (string) $perIp);
+            setting_set('login_window_minutes', (string) $minutes);
+            setting_set('trusted_proxies', (string) $proxies);
+        }
+    }
+
+    if ($section === 'unblock') {
+        $type = post_str('type', 10) === 'ip' ? 'ip' : 'account';
+        $value = post_str('value', 255);
+        login_unblock($type, $value);
+        audit('login_unblocked', $type . ' ' . $value);
+        flash('success', t('unblocked', ['value' => $value]));
+        redirect('admin/settings.php#security');
+    }
+
     if ($section === 'agent_token') {
         $token = random_token(32);
         setting_set('agent_token_hash', hash('sha256', $token));
@@ -137,6 +168,82 @@ render_header(t('nav_settings'));
         <p class="hint full"><?= e(t('local_login_hint')) ?></p>
         <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
     </form>
+</section>
+
+<?php
+$blocks = login_blocks();
+$envProxies = config()['trusted_proxies'] ?? [];
+?>
+<section class="card" id="security">
+    <h2><?= e(t('settings_security')) ?></h2>
+    <form method="post" class="form grid-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="security">
+        <label><?= e(t('login_max_per_account')) ?>
+            <input type="number" name="login_max_per_account" min="1" max="100" value="<?= e(setting('login_max_per_account')) ?>">
+        </label>
+        <label><?= e(t('login_max_per_ip')) ?>
+            <input type="number" name="login_max_per_ip" min="1" max="1000" value="<?= e(setting('login_max_per_ip')) ?>">
+        </label>
+        <label><?= e(t('login_window_minutes')) ?>
+            <input type="number" name="login_window_minutes" min="1" max="1440" value="<?= e(setting('login_window_minutes')) ?>">
+        </label>
+        <p class="hint full"><?= e(t('login_limits_hint')) ?></p>
+        <label class="full"><?= e(t('trusted_proxies')) ?>
+            <input type="text" name="trusted_proxies" value="<?= e(setting('trusted_proxies')) ?>" placeholder="10.10.100.10, 172.18.0.0/16">
+            <span class="hint"><?= e(t('trusted_proxies_hint')) ?></span>
+            <?php if ($envProxies !== []): ?>
+                <span class="hint"><?= e(t('trusted_proxies_env', ['list' => implode(', ', $envProxies)])) ?></span>
+            <?php endif; ?>
+        </label>
+        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+    </form>
+
+    <dl class="kv">
+        <dt><?= e(t('your_ip')) ?></dt><dd class="mono"><?= e(client_ip()) ?></dd>
+        <dt>REMOTE_ADDR</dt><dd class="mono"><?= e((string) ($_SERVER['REMOTE_ADDR'] ?? '–')) ?></dd>
+        <dt>X-Forwarded-For</dt><dd class="mono"><?= e((string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '–')) ?></dd>
+    </dl>
+    <?php if (!empty($_SERVER['HTTP_X_FORWARDED_FOR']) && client_ip() === ($_SERVER['REMOTE_ADDR'] ?? '')): ?>
+        <div class="alert alert-warning"><?= e(t('proxy_not_trusted', ['ip' => (string) $_SERVER['REMOTE_ADDR']])) ?></div>
+    <?php endif; ?>
+
+    <h3><?= e(t('current_blocks')) ?></h3>
+    <?php if ($blocks === []): ?>
+        <p class="muted small"><?= e(t('no_blocks')) ?></p>
+    <?php else: ?>
+        <table class="table">
+            <thead>
+            <tr>
+                <th><?= e(t('blocked')) ?></th>
+                <th><?= e(t('failed_attempts')) ?></th>
+                <th><?= e(t('blocked_until')) ?></th>
+                <th></th>
+            </tr>
+            </thead>
+            <tbody>
+            <?php foreach ($blocks as $block): ?>
+                <tr>
+                    <td>
+                        <span class="badge"><?= e($block['type'] === 'ip' ? 'IP' : t('account')) ?></span>
+                        <span class="mono"><?= e($block['value']) ?></span>
+                    </td>
+                    <td><?= (int) $block['attempts'] ?></td>
+                    <td><?= e(t('approx_time', ['time' => format_datetime($block['until'])])) ?></td>
+                    <td class="right">
+                        <form method="post">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="section" value="unblock">
+                            <input type="hidden" name="type" value="<?= e($block['type']) ?>">
+                            <input type="hidden" name="value" value="<?= e($block['value']) ?>">
+                            <button type="submit" class="btn btn-small"><?= e(t('unblock')) ?></button>
+                        </form>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+    <?php endif; ?>
 </section>
 
 <section class="card" id="wireguard">

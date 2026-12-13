@@ -1,9 +1,17 @@
 <?php
 declare(strict_types=1);
 
-const LOGIN_WINDOW_MINUTES = 15;
-const LOGIN_MAX_PER_IDENT = 5;
-const LOGIN_MAX_PER_IP = 20;
+/**
+ * Brute-force protection settings (Admin → Settings → Sign-in protection).
+ */
+function login_limits(): array
+{
+    return [
+        'per_account' => max(1, (int) setting('login_max_per_account', '5')),
+        'per_ip' => max(1, (int) setting('login_max_per_ip', '20')),
+        'minutes' => max(1, (int) setting('login_window_minutes', '15')),
+    ];
+}
 
 /**
  * Returns the logged-in user (fresh from the database) or null.
@@ -120,7 +128,8 @@ function logout_user(): void
 
 function login_throttled(string $ident): bool
 {
-    $since = date('Y-m-d H:i:s', time() - LOGIN_WINDOW_MINUTES * 60);
+    $limits = login_limits();
+    $since = date('Y-m-d H:i:s', time() - $limits['minutes'] * 60);
 
     $byIdent = (int) db_value(
         'SELECT COUNT(*) FROM login_attempts WHERE ident = ? AND created_at > ?',
@@ -131,13 +140,70 @@ function login_throttled(string $ident): bool
         [client_ip(), $since]
     );
 
-    return $byIdent >= LOGIN_MAX_PER_IDENT || $byIp >= LOGIN_MAX_PER_IP;
+    return $byIdent >= $limits['per_account'] || $byIp >= $limits['per_ip'];
 }
 
 function record_failed_login(string $ident): void
 {
-    db_exec('INSERT INTO login_attempts (ident, ip) VALUES (?, ?)', [mb_strtolower($ident), client_ip()]);
+    $ident = mb_strtolower($ident);
+    $ip = client_ip();
+
+    db_exec('INSERT INTO login_attempts (ident, ip) VALUES (?, ?)', [$ident, $ip]);
     db_exec('DELETE FROM login_attempts WHERE created_at < (NOW() - INTERVAL 1 DAY)');
+
+    // Log once when a limit is reached.
+    $limits = login_limits();
+    $since = date('Y-m-d H:i:s', time() - $limits['minutes'] * 60);
+    $byIdent = (int) db_value('SELECT COUNT(*) FROM login_attempts WHERE ident = ? AND created_at > ?', [$ident, $since]);
+    $byIp = (int) db_value('SELECT COUNT(*) FROM login_attempts WHERE ip = ? AND created_at > ?', [$ip, $since]);
+
+    if ($byIdent === $limits['per_account']) {
+        audit('login_blocked', 'account ' . $ident . ' after ' . $byIdent . ' failed attempts', null, $ident);
+    }
+
+    if ($byIp === $limits['per_ip']) {
+        audit('login_blocked', 'IP ' . $ip . ' after ' . $byIp . ' failed attempts', null, $ident);
+    }
+}
+
+/**
+ * Accounts and IP addresses currently blocked: [['type' => account|ip, 'value', 'attempts', 'until']].
+ */
+function login_blocks(): array
+{
+    $limits = login_limits();
+    $since = date('Y-m-d H:i:s', time() - $limits['minutes'] * 60);
+    $blocks = [];
+
+    $queries = [
+        'account' => ['ident', $limits['per_account']],
+        'ip' => ['ip', $limits['per_ip']],
+    ];
+
+    foreach ($queries as $type => [$column, $max]) {
+        $rows = db_all(
+            'SELECT ' . $column . ' AS value, COUNT(*) AS attempts, MIN(created_at) AS first_at FROM login_attempts '
+            . 'WHERE created_at > ? GROUP BY ' . $column . ' HAVING COUNT(*) >= ' . (int) $max . ' ORDER BY attempts DESC',
+            [$since]
+        );
+
+        foreach ($rows as $row) {
+            $blocks[] = [
+                'type' => $type,
+                'value' => (string) $row['value'],
+                'attempts' => (int) $row['attempts'],
+                'until' => date('Y-m-d H:i:s', strtotime((string) $row['first_at']) + $limits['minutes'] * 60),
+            ];
+        }
+    }
+
+    return $blocks;
+}
+
+function login_unblock(string $type, string $value): void
+{
+    $column = $type === 'ip' ? 'ip' : 'ident';
+    db_exec('DELETE FROM login_attempts WHERE ' . $column . ' = ?', [$value]);
 }
 
 function clear_failed_logins(string $ident): void

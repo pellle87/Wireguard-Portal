@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10 – 2026-12-13
+
+- **Configurable brute-force protection**: max failed attempts per account, max per IP address and the time window are set under Admin → Settings → *Sign-in protection and proxy*. This applies to password, TOTP and passkey sign-in. Currently blocked accounts and IPs are listed with an *Unblock* button, and reaching a limit is logged as `login_blocked`.
+- **Real client IP behind reverse proxies**: trusted proxies (IP or CIDR, IPv4/IPv6) can be set in the web UI, in addition to `WGPORTAL_TRUSTED_PROXIES`. `X-Forwarded-For` is read right to left, skipping trusted proxies, so a forged left-most value is ignored; `X-Real-IP` is used as a fallback. The settings page shows the IP the portal sees and warns when traffic comes through an untrusted proxy.
+- Disabled or expired users: their devices are now clearly shown as *Off (account)* on the user page. Their tunnels were already removed from the server.
+
 ## 0.09 – 2026-12-13
 
 - **Simpler access profiles**: each profile is now linked to exactly one network (a single choice instead of checkboxes). The separate *default network* setting is gone.

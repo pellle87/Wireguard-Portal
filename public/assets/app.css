@@ -508,6 +508,10 @@ form.inline {
     margin-top: 1rem;
 }
 
+form + .kv {
+    margin-top: 1.25rem;
+}
+
 .table-filter {
     max-width: 16rem;
 }
