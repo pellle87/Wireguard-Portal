@@ -1,6 +1,7 @@
 name: Release
 
-# A release is created when VERSION changes on main, when a v* tag is
+# Tests (tests.yml) must pass first. A release is created when VERSION
+# changes on main, when a v* tag is
 # pushed, or when the workflow is started manually.
 on:
   push:
