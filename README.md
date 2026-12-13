@@ -31,7 +31,7 @@ Users sign in, and their first VPN connection is created automatically. They can
 - **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
 - **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
 - **Firewall per network**: ordered allow/block rules (destination, protocol, ports) that can be added, edited and reordered, plus a default action. The agent enforces them with iptables on the WireGuard host.
-- **Access profiles**: a profile sets which networks its members may use and how many devices each user may have in it. Everyone has the default profile; more profiles come from Entra groups or are assigned manually, and a user can hold several. When adding a device, users choose which of their profiles (and networks) it is for. For example, only the IT group gets the Management profile.
+- **Access profiles**: each profile is linked to one network and sets how many devices a user may have in it. Members are added on the profile itself, as individual users or as Entra groups (several groups per profile). Everyone has the default profile, and a user can hold several profiles and chooses one when adding a device. For example, only the IT group is a member of the Management profile.
 - **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
 - **Time-limited accounts**: make an account valid for a number of hours or days, or until a given date, for example for consultants or temporary staff. When the time is up, sign-in is blocked and the user's VPN connections are turned off within seconds. Devices are kept, so extending the time restores access.
 - **Admin**: overview with all tunnels (connected first, last connection time and source address), users (disable, enable, delete, set validity, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
@@ -50,7 +50,7 @@ Users sign in, and their first VPN connection is created automatically. They can
 | ![Admin overview](docs/screenshots/admin-overview.png) | ![Users](docs/screenshots/admin-users.png) |
 | Admin overview | Users |
 | ![Networks and firewall](docs/screenshots/admin-network-firewall.png) | ![Access profiles](docs/screenshots/admin-profiles.png) |
-| Network with firewall rules | Access profile mapped to an Entra group |
+| Network with firewall rules | Access profile with users and Entra groups as members |
 | ![Time-limited account](docs/screenshots/admin-user-expiry.png) | ![User with several profiles](docs/screenshots/admin-user-profiles.png) |
 | Account valid for a limited time | User with several profiles |
 | ![Dark mode – devices](docs/screenshots/dark-my-devices.png) | ![Dark mode – firewall](docs/screenshots/dark-admin-network-firewall.png) |
@@ -300,7 +300,7 @@ The agent reports the server's public key to the portal automatically. The agent
 2. Under **Admin → Settings → WireGuard**, enter the public address (endpoint) and the port.
 3. For a separate WireGuard host, create an agent token under **Admin → Settings → Agent** and put it in `/etc/wgportal-agent.conf`. The all-in-one container already uses `LOCAL_AGENT_TOKEN`.
 4. Under **Admin → Networks & firewall**, adjust the default network or add more networks (e.g. *Clients*, *Mobiles*, *Management*), each with firewall rules.
-5. Under **Admin → Access profiles**, choose which networks each profile may use, and optionally map profiles to Entra groups.
+5. Under **Admin → Access profiles**, create a profile per network you want to hand out, and add users or Entra groups as members.
 6. Optionally, configure Microsoft 365 (next section).
 
 When **Overview** shows the agent as *Online*, live updates as *Active* and a server public key, users can start downloading configurations.
@@ -353,12 +353,15 @@ The account and its devices are kept, so setting a new time restores access with
 | Mobiles | 10.67.0.0/24 | full | allow DNS, block 10.0.0.0/8, allow internet |
 | Management | 10.68.0.0/24 | split: 10.0.0.0/16, 10.10.0.0/16 | allow servers, SSH/HTTPS to network gear |
 
-| Profile | Who has it | Networks | Max devices |
+| Profile | Network | Members | Max devices |
 |---|---|---|---|
-| Standard (default) | everyone | Clients, Mobiles | 3 |
-| Management | Entra group `IT-drift`, or assigned manually | Management | 2 |
+| Standard (default) | Clients | everyone | 3 |
+| Mobile | Mobiles | Entra group `Mobila användare` | 2 |
+| Management | Management | Entra group `IT-drift`, plus individual users | 2 |
 
-A member of `IT-drift` holds both profiles. On *My devices* they choose *Standard – Clients*, *Standard – Mobiles* or *Management* when adding a device, and each profile has its own device limit. Other users only see the Standard options. The server enforces the choice, so a tampered request is refused.
+The model is: **network ← profile ← members**. A profile points to one network, and users or Entra groups are added under **Admin → Access profiles → (profile) → Members**. Users added manually can also be managed from the user's own page.
+
+A member of `IT-drift` and `Mobila användare` holds all three profiles. On *My devices* they choose *Standard*, *Mobile* or *Management* when adding a device, and each profile has its own device limit. Other users only see the profiles they hold. The server enforces the choice, so a tampered request is refused.
 
 - Rules are evaluated top to bottom, and the first match wins. If no rule matches, the network's **default action** applies. Reply traffic is always allowed.
 - Destinations are IPv4 addresses or CIDRs. Ports apply to TCP or UDP, e.g. `443`, `80,443` or `8000-8100`.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.09 – 2026-12-13
+
+- **Simpler access profiles**: each profile is now linked to exactly one network (a single choice instead of checkboxes). The separate *default network* setting is gone.
+- **Members on the profile page**: under Admin → Access profiles → (profile) → *Members*, add and remove **users** (search by username) and **Entra groups** (several per profile, with the name read from Entra or entered manually). The list shows where each member's access comes from (manual or Entra group).
+- The default profile still applies to everyone and has no member list.
+- Migration 006 moves each profile's former single Entra group to the new group list. Profiles from earlier versions that pointed to several networks keep them until they are saved again.
+
 ## 0.08 – 2026-12-13
 
 - **Edit firewall rules**: every rule has an *Edit* button, which opens the rule in a form with its current values. Changes reach the WireGuard server within about a second.

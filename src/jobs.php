@@ -70,11 +70,18 @@ function entra_sync(): string
     $adminGroup = setting('entra_admin_group_id');
     $adminMembers = is_guid($adminGroup) ? entra_group_users($adminGroup) : [];
 
+    // Members of every group linked to a profile, merged per profile.
     $profileMembers = [];
 
-    foreach (profiles_all() as $profile) {
-        if (is_guid((string) $profile['entra_group_id'])) {
-            $profileMembers[(int) $profile['id']] = entra_group_users((string) $profile['entra_group_id']);
+    foreach (all_profile_groups() as $groupId => $profileIds) {
+        if (!is_guid($groupId)) {
+            continue;
+        }
+
+        $groupMembers = entra_group_users($groupId);
+
+        foreach ($profileIds as $profileId) {
+            $profileMembers[$profileId] = ($profileMembers[$profileId] ?? []) + $groupMembers;
         }
     }
 

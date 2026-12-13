@@ -86,6 +86,7 @@ function check_schema(string $scenario): void
     check("$scenario: users.theme", column_exists('users', 'theme'));
     check("$scenario: users.expires_at", column_exists('users', 'expires_at'));
     check("$scenario: user_profiles table", column_exists('user_profiles', 'source'));
+    check("$scenario: profile_groups table", column_exists('profile_groups', 'entra_group_id'));
     check("$scenario: devices.profile_id", column_exists('devices', 'profile_id'));
     check("$scenario: fk_devices_profile", foreign_key_exists('devices', 'fk_devices_profile'));
     check("$scenario: fk_devices_network", foreign_key_exists('devices', 'fk_devices_network'));
@@ -237,7 +238,11 @@ user_set_profiles((int) $user['id'], 'manual', []);
 check('profiles: removed profile drops its peer', substr_count(wg_peers_export(), '[Peer]') === 1);
 user_set_profiles((int) $user['id'], 'entra', [$mgmtProfileId]);
 check('profiles: entra-assigned profile restores peer', substr_count(wg_peers_export(), '[Peer]') === 2);
-check('profiles: groups map to profiles', profiles_for_groups([]) === []);
+check('profiles: no groups, no profiles', profiles_for_groups([]) === []);
+db_exec('INSERT INTO profile_groups (profile_id, entra_group_id, name) VALUES (?, ?, ?)', [$mgmtProfileId, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'IT']);
+check('profiles: group maps to profile (case-insensitive)', profiles_for_groups(['AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE']) === [$mgmtProfileId]);
+check('profiles: all_profile_groups', all_profile_groups() === ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' => [$mgmtProfileId]]);
+check('profiles: member listed with source', ($m = profile_members($mgmtProfileId)) !== [] && str_contains((string) $m[0]['sources'], 'entra'));
 
 $device = db_one('SELECT * FROM devices WHERE id = ?', [$deviceId]);
 $config = device_client_config($device);

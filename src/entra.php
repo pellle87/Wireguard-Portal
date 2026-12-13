@@ -313,10 +313,8 @@ function entra_relevant_groups(): array
 {
     $groups = [setting('entra_access_group_id'), setting('entra_admin_group_id')];
 
-    foreach (profiles_all() as $profile) {
-        if (!empty($profile['entra_group_id'])) {
-            $groups[] = $profile['entra_group_id'];
-        }
+    foreach (array_keys(all_profile_groups()) as $groupId) {
+        $groups[] = $groupId;
     }
 
     return array_values(array_unique(array_filter(array_map('strtolower', $groups), 'is_guid')));

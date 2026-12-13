@@ -75,22 +75,79 @@ function user_set_profiles(int $userId, string $source, array $profileIds): bool
 }
 
 /**
- * Ids of all profiles whose Entra group is in $groupIds.
+ * Ids of all profiles linked to at least one of $groupIds.
  */
 function profiles_for_groups(array $groupIds): array
 {
-    $lookup = array_flip(array_map('strtolower', $groupIds));
+    $groupIds = array_values(array_unique(array_filter(array_map('strtolower', $groupIds), 'is_guid')));
+
+    if ($groupIds === []) {
+        return [];
+    }
+
+    $placeholders = implode(', ', array_fill(0, count($groupIds), '?'));
+    $rows = db_all(
+        'SELECT DISTINCT profile_id FROM profile_groups WHERE entra_group_id IN (' . $placeholders . ')',
+        $groupIds
+    );
+
+    return array_map('intval', array_column($rows, 'profile_id'));
+}
+
+/**
+ * Entra groups linked to a profile.
+ */
+function profile_groups(int $profileId): array
+{
+    return db_all('SELECT * FROM profile_groups WHERE profile_id = ? ORDER BY name, entra_group_id', [$profileId]);
+}
+
+/**
+ * All Entra groups linked to any profile: group id => [profile ids].
+ */
+function all_profile_groups(): array
+{
     $result = [];
 
-    foreach (profiles_all() as $profile) {
-        $group = strtolower((string) $profile['entra_group_id']);
-
-        if ($group !== '' && isset($lookup[$group])) {
-            $result[] = (int) $profile['id'];
-        }
+    foreach (db_all('SELECT profile_id, entra_group_id FROM profile_groups') as $row) {
+        $result[strtolower($row['entra_group_id'])][] = (int) $row['profile_id'];
     }
 
     return $result;
+}
+
+/**
+ * Users holding a profile, with how they got it (manual and/or entra).
+ */
+function profile_members(int $profileId): array
+{
+    return db_all(
+        'SELECT u.id, u.username, u.display_name, u.auth_source, u.status, '
+        . "GROUP_CONCAT(up.source) AS sources "
+        . 'FROM user_profiles up JOIN users u ON u.id = up.user_id '
+        . 'WHERE up.profile_id = ? '
+        . 'GROUP BY u.id, u.username, u.display_name, u.auth_source, u.status '
+        . 'ORDER BY u.display_name, u.username',
+        [$profileId]
+    );
+}
+
+/**
+ * Display name of an Entra group, or null if it cannot be read.
+ */
+function entra_group_name(string $groupId): ?string
+{
+    if (!entra_enabled()) {
+        return null;
+    }
+
+    try {
+        $json = graph_request('GET', '/groups/' . rawurlencode($groupId) . '?$select=displayName');
+
+        return isset($json['displayName']) ? mb_substr((string) $json['displayName'], 0, 255) : null;
+    } catch (Throwable $e) {
+        return null;
+    }
 }
 
 /**

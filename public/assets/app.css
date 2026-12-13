@@ -504,6 +504,10 @@ form.inline {
     background: var(--warn-bg);
 }
 
+#members form.form-inline {
+    margin-top: 1rem;
+}
+
 .table-filter {
     max-width: 16rem;
 }
