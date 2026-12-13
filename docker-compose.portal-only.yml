@@ -1,7 +1,7 @@
 # Portal only – WireGuard runs on a separate Linux host with wg-agent.sh.
 services:
   wgportal:
-    image: ghcr.io/pellle87/wireguard-portal:latest
+    image: pellle87/wireguard-portal:latest   # or ghcr.io/pellle87/wireguard-portal:latest
     # build: .
     restart: unless-stopped
     depends_on:

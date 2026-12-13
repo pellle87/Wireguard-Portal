@@ -100,6 +100,15 @@ The agent checks everything it receives strictly before applying it. A compromis
 
 ## Installation
 
+The Docker image is published for `linux/amd64` and `linux/arm64` on two registries, with the same tags (`latest` and every version):
+
+| Registry | Image |
+|---|---|
+| Docker Hub | `pellle87/wireguard-portal` |
+| GitHub Container Registry | `ghcr.io/pellle87/wireguard-portal` |
+
+The examples below use Docker Hub; replace the image with the GHCR name if you prefer.
+
 Requirements for the WireGuard host: Linux with the WireGuard kernel module (included in all current kernels) and UDP port 51820 open from the internet.
 
 ### Docker: all-in-one (portal + WireGuard on the same host)
@@ -111,7 +120,7 @@ Requirements for the WireGuard host: Linux with the WireGuard kernel module (inc
    ```yaml
    services:
      wireguard-portal:
-       image: ghcr.io/pellle87/wireguard-portal:latest
+       image: pellle87/wireguard-portal:latest
        restart: unless-stopped
        depends_on:
          - db
@@ -187,7 +196,7 @@ Use this when WireGuard should run on its own server, for example in a DMZ.
 ```yaml
 services:
   wireguard-portal:
-    image: ghcr.io/pellle87/wireguard-portal:latest
+    image: pellle87/wireguard-portal:latest
     restart: unless-stopped
     depends_on:
       - db
@@ -378,7 +387,7 @@ New versions are published as GitHub releases. Each release has:
 - `…zip.mldsa65.sig` – ML-DSA-65 (post-quantum) signature
 - `SHA256SUMS`
 
-A Docker image `ghcr.io/pellle87/wireguard-portal:<version>` is published as well.
+Docker images `pellle87/wireguard-portal:<version>` (Docker Hub) and `ghcr.io/pellle87/wireguard-portal:<version>` (GHCR) are published as well.
 
 **Docker:**
 

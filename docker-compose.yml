@@ -1,7 +1,7 @@
 # All-in-one: portal + WireGuard (local agent) + MariaDB on the same host.
 services:
   wgportal:
-    image: ghcr.io/pellle87/wireguard-portal:latest
+    image: pellle87/wireguard-portal:latest   # or ghcr.io/pellle87/wireguard-portal:latest
     # build: .
     restart: unless-stopped
     depends_on:
