@@ -31,7 +31,7 @@ Users sign in, and their first VPN connection is created automatically. They can
 - **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
 - **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
 - **Firewall per network**: ordered allow/block rules (destination, protocol, ports) plus a default action. The agent enforces them with iptables on the WireGuard host.
-- **Access profiles**: a profile sets which networks a group may use and how many devices each user may have. Profiles map to Entra groups, so you can for example give only the IT group the Management network.
+- **Access profiles**: a profile sets which networks its members may use and how many devices each user may have in it. Everyone has the default profile; more profiles come from Entra groups or are assigned manually, and a user can hold several. When adding a device, users choose which of their profiles (and networks) it is for. For example, only the IT group gets the Management profile.
 - **Microsoft 365 sync**: users who are disabled, deleted or removed from the access group are removed together with their VPN peers. Roles and profiles are refreshed in the same run. When a user loses access to a network, the peers in that network are switched off.
 - **Time-limited accounts**: make an account valid for a number of hours or days, or until a given date, for example for consultants or temporary staff. When the time is up, sign-in is blocked and the user's VPN connections are turned off within seconds. Devices are kept, so extending the time restores access.
 - **Admin**: overview, users (disable, enable, delete, set validity, reset password/MFA), devices with last handshake and traffic, audit log, and all settings in the web UI. Secrets are stored encrypted.
@@ -51,8 +51,8 @@ Users sign in, and their first VPN connection is created automatically. They can
 | Admin overview | Users |
 | ![Networks and firewall](docs/screenshots/admin-network-firewall.png) | ![Access profiles](docs/screenshots/admin-profiles.png) |
 | Network with firewall rules | Access profile mapped to an Entra group |
-| ![Time-limited account](docs/screenshots/admin-user-expiry.png) | |
-| Account valid for a limited time | |
+| ![Time-limited account](docs/screenshots/admin-user-expiry.png) | ![User with several profiles](docs/screenshots/admin-user-profiles.png) |
+| Account valid for a limited time | User with several profiles |
 | ![Dark mode – devices](docs/screenshots/dark-my-devices.png) | ![Dark mode – firewall](docs/screenshots/dark-admin-network-firewall.png) |
 | Dark mode | Dark mode – networks & firewall |
 
@@ -353,15 +353,17 @@ The account and its devices are kept, so setting a new time restores access with
 | Mobiles | 10.67.0.0/24 | full | allow DNS, block 10.0.0.0/8, allow internet |
 | Management | 10.68.0.0/24 | split: 10.0.0.0/16, 10.10.0.0/16 | allow servers, SSH/HTTPS to network gear |
 
-| Profile | Entra group | Networks |
-|---|---|---|
-| Standard (default) | – | Clients, Mobiles |
-| IT operations | `IT-drift` | Clients, Mobiles, Management |
+| Profile | Who has it | Networks | Max devices |
+|---|---|---|---|
+| Standard (default) | everyone | Clients, Mobiles | 3 |
+| Management | Entra group `IT-drift`, or assigned manually | Management | 2 |
+
+A member of `IT-drift` holds both profiles. On *My devices* they choose *Standard – Clients*, *Standard – Mobiles* or *Management* when adding a device, and each profile has its own device limit. Other users only see the Standard options. The server enforces the choice, so a tampered request is refused.
 
 - Rules are evaluated top to bottom, and the first match wins. If no rule matches, the network's **default action** applies. Reply traffic is always allowed.
 - Destinations are IPv4 addresses or CIDRs. Ports apply to TCP or UDP, e.g. `443`, `80,443` or `8000-8100`.
 - Rules apply both to traffic routed through the WireGuard host (FORWARD) and to traffic aimed at the host itself (INPUT).
-- When a user's profile no longer includes a network, their devices in that network are turned off on the server.
+- Each device belongs to the profile it was created under. When the user loses that profile (removed from the Entra group or the manual assignment), or the profile no longer includes the network, the device is turned off on the server. It comes back if access is restored.
 - Changes to client routes or DNS only take effect when the user downloads the configuration again. Firewall changes take effect within about a second.
 
 ## Updates

@@ -112,7 +112,7 @@ render_header(t('nav_profile'));
             <dt><?= e(t('username')) ?></dt><dd><?= e($user['username']) ?></dd>
             <dt><?= e(t('name')) ?></dt><dd><?= e($user['display_name']) ?></dd>
             <dt><?= e(t('account_type')) ?></dt><dd><?= e($isLocal ? t('local_account') : 'Microsoft 365') ?></dd>
-            <dt><?= e(t('profile')) ?></dt><dd><?= e(effective_profile($user)['name'] ?? '–') ?></dd>
+            <dt><?= e(t('profiles')) ?></dt><dd><?= e(implode(', ', array_column(user_profiles($user), 'name')) ?: '–') ?></dd>
         </dl>
         <form method="post" class="form-inline">
             <?= csrf_field() ?>

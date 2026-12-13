@@ -341,17 +341,18 @@ function entra_provision_user(array $claims): array
     $username = mb_substr((string) ($claims['preferred_username'] ?? $oid), 0, 255);
     $displayName = mb_substr((string) ($claims['name'] ?? $username), 0, 255);
     $email = isset($claims['email']) ? mb_substr((string) $claims['email'], 0, 255) : null;
-    $autoProfile = profile_for_groups($memberOf);
+    $groupProfiles = profiles_for_groups($memberOf);
 
     $existing = db_one('SELECT * FROM users WHERE entra_oid = ?', [$oid]);
 
     if ($existing === null) {
         db_exec(
-            "INSERT INTO users (auth_source, username, display_name, email, entra_oid, role, auto_profile_id) "
-            . "VALUES ('entra', ?, ?, ?, ?, ?, ?)",
-            [$username, $displayName, $email, $oid, $role, $autoProfile]
+            "INSERT INTO users (auth_source, username, display_name, email, entra_oid, role) "
+            . "VALUES ('entra', ?, ?, ?, ?, ?)",
+            [$username, $displayName, $email, $oid, $role]
         );
         $id = (int) db()->lastInsertId();
+        user_set_profiles($id, 'entra', $groupProfiles);
         audit('user_created', 'entra ' . $username . ' role=' . $role, $id, $username);
     } else {
         $id = (int) $existing['id'];
@@ -361,13 +362,11 @@ function entra_provision_user(array $claims): array
         }
 
         db_exec(
-            'UPDATE users SET username = ?, display_name = ?, email = ?, role = ?, auto_profile_id = ? WHERE id = ?',
-            [$username, $displayName, $email, $role, $autoProfile, $id]
+            'UPDATE users SET username = ?, display_name = ?, email = ?, role = ? WHERE id = ?',
+            [$username, $displayName, $email, $role, $id]
         );
 
-        $previousProfile = $existing['auto_profile_id'] === null ? null : (int) $existing['auto_profile_id'];
-
-        if ($previousProfile !== $autoProfile) {
+        if (user_set_profiles($id, 'entra', $groupProfiles)) {
             wg_bump_config_version();
         }
     }

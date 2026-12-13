@@ -69,26 +69,25 @@ function device_count(int $userId): int
 /**
  * Creates a new device (peer) for a user.
  */
-function device_create(array $user, string $name, int $networkId): int
+function device_create(array $user, string $name, int $profileId, int $networkId): int
 {
-    $profile = effective_profile($user);
-    $max = $profile !== null ? (int) $profile['max_devices'] : 1;
+    $selected = null;
 
-    if (device_count((int) $user['id']) >= $max) {
-        throw new RuntimeException(t('device_limit_reached', ['max' => $max]));
-    }
-
-    $network = null;
-
-    foreach (user_networks($user) as $candidate) {
-        if ((int) $candidate['id'] === $networkId) {
-            $network = $candidate;
+    foreach (user_device_options($user) as $option) {
+        if ((int) $option['profile']['id'] === $profileId && (int) $option['network']['id'] === $networkId) {
+            $selected = $option;
         }
     }
 
-    if ($network === null) {
+    if ($selected === null) {
         throw new RuntimeException(t('network_not_allowed'));
     }
+
+    if ($selected['full']) {
+        throw new RuntimeException(t('device_limit_reached', ['max' => (int) $selected['profile']['max_devices']]));
+    }
+
+    $network = $selected['network'];
 
     [$private, $public] = wg_generate_keypair();
     $psk = wg_generate_psk();
@@ -101,9 +100,9 @@ function device_create(array $user, string $name, int $networkId): int
         $ip = wg_allocate_ip($network);
 
         db_exec(
-            'INSERT INTO devices (user_id, network_id, name, public_key, private_key_enc, psk_enc, ip_address) '
-            . 'VALUES (?, ?, ?, ?, ?, ?, ?)',
-            [$user['id'], $network['id'], $name, $public, encrypt_secret($private), encrypt_secret($psk), $ip]
+            'INSERT INTO devices (user_id, network_id, profile_id, name, public_key, private_key_enc, psk_enc, ip_address) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [$user['id'], $network['id'], $profileId, $name, $public, encrypt_secret($private), encrypt_secret($psk), $ip]
         );
 
         $id = (int) $pdo->lastInsertId();
@@ -116,7 +115,11 @@ function device_create(array $user, string $name, int $networkId): int
     }
 
     wg_bump_config_version();
-    audit('device_created', 'device=' . $id . ' network=' . $network['name'] . ' ip=' . $ip . ' name=' . $name, (int) $user['id']);
+    audit(
+        'device_created',
+        'device=' . $id . ' profile=' . $selected['profile']['name'] . ' network=' . $network['name'] . ' ip=' . $ip . ' name=' . $name,
+        (int) $user['id']
+    );
 
     return $id;
 }
@@ -144,10 +147,10 @@ function ensure_first_device(array $user): void
     }
 
     try {
-        $network = user_default_network($user);
+        $option = user_default_option($user);
 
-        if ($network !== null && device_count((int) $user['id']) === 0) {
-            device_create($user, t('default_device_name'), (int) $network['id']);
+        if ($option !== null && device_count((int) $user['id']) === 0) {
+            device_create($user, t('default_device_name'), (int) $option['profile']['id'], (int) $option['network']['id']);
         }
 
         db_exec('UPDATE users SET first_device_created = 1 WHERE id = ?', [$user['id']]);
@@ -265,45 +268,44 @@ function wg_wait_for_change(int $known, int $timeout): int
 }
 
 /**
- * Maps every user id to the set of network ids allowed by their effective profile.
+ * For every active, non-expired user: which profile/network pairs they may use.
+ * Same structure as user_allowed_map().
  */
-function wg_allowed_networks_by_user(): array
+function wg_allowed_by_user(): array
 {
     $profileNetworks = [];
 
     foreach (db_all('SELECT profile_id, network_id FROM profile_networks') as $row) {
-        $profileNetworks[(int) $row['profile_id']][(int) $row['network_id']] = true;
+        $profileNetworks[(int) $row['profile_id']][] = (int) $row['network_id'];
     }
 
-    $default = profile_default();
-    $defaultId = $default !== null ? (int) $default['id'] : 0;
-    $result = [];
+    $defaults = array_map('intval', array_column(db_all('SELECT id FROM profiles WHERE is_default = 1'), 'id'));
+    $assigned = [];
 
+    foreach (db_all('SELECT user_id, profile_id FROM user_profiles') as $row) {
+        $assigned[(int) $row['user_id']][] = (int) $row['profile_id'];
+    }
+
+    $result = [];
     $active = db_all(
-        "SELECT id, profile_id, auto_profile_id FROM users "
-        . "WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())"
+        "SELECT id FROM users WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())"
     );
 
     foreach ($active as $user) {
-        $profileId = $defaultId;
+        $userId = (int) $user['id'];
+        $map = ['pairs' => [], 'networks' => []];
 
-        if (!empty($user['profile_id'])) {
-            $profileId = (int) $user['profile_id'];
-        } elseif (!empty($user['auto_profile_id'])) {
-            $profileId = (int) $user['auto_profile_id'];
+        foreach (array_unique(array_merge($defaults, $assigned[$userId] ?? [])) as $profileId) {
+            foreach ($profileNetworks[$profileId] ?? [] as $networkId) {
+                $map['pairs'][$profileId][$networkId] = true;
+                $map['networks'][$networkId] = true;
+            }
         }
 
-        $result[(int) $user['id']] = $profileNetworks[$profileId] ?? [];
+        $result[$userId] = $map;
     }
 
     return $result;
-}
-
-function device_network_allowed(array $device, ?array $allowedByUser = null): bool
-{
-    $allowedByUser ??= wg_allowed_networks_by_user();
-
-    return isset($allowedByUser[(int) $device['user_id']][(int) $device['network_id']]);
 }
 
 /**
@@ -312,9 +314,9 @@ function device_network_allowed(array $device, ?array $allowedByUser = null): bo
  */
 function wg_peers_export(): string
 {
-    $allowed = wg_allowed_networks_by_user();
+    $allowed = wg_allowed_by_user();
     $rows = db_all(
-        "SELECT d.user_id, d.network_id, d.public_key, d.psk_enc, d.ip_address FROM devices d "
+        "SELECT d.user_id, d.network_id, d.profile_id, d.public_key, d.psk_enc, d.ip_address FROM devices d "
         . "JOIN users u ON u.id = d.user_id "
         . "WHERE d.enabled = 1 AND u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > NOW()) "
         . "ORDER BY d.id"
@@ -323,7 +325,7 @@ function wg_peers_export(): string
     $lines = ['# wgportal-peers v1'];
 
     foreach ($rows as $row) {
-        if (!device_network_allowed($row, $allowed)) {
+        if (!isset($allowed[(int) $row['user_id']]) || !device_allowed($row, $allowed[(int) $row['user_id']])) {
             continue;
         }
 

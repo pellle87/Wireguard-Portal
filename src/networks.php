@@ -121,45 +121,102 @@ function profile_network_ids(int $profileId): array
     return array_map('intval', array_column($ids, 'network_id'));
 }
 
-/**
- * Networks the user may create devices in (via the effective profile).
- */
-function user_networks(array $user): array
+function profile_networks(int $profileId): array
 {
-    $profile = effective_profile($user);
-
-    if ($profile === null) {
-        return [];
-    }
-
     return db_all(
         'SELECT n.* FROM networks n JOIN profile_networks pn ON pn.network_id = n.id '
         . 'WHERE pn.profile_id = ? ORDER BY n.name',
-        [$profile['id']]
+        [$profileId]
     );
 }
 
 /**
- * Network used for the automatically created first device.
+ * Everything the user may create a device for: one entry per profile and
+ * network, with how many devices the user already has in that profile.
  */
-function user_default_network(array $user): ?array
+function user_device_options(array $user): array
 {
-    $networks = user_networks($user);
+    $options = [];
 
-    if ($networks === []) {
-        return null;
-    }
+    foreach (user_profiles($user) as $profile) {
+        $networks = profile_networks((int) $profile['id']);
+        $used = profile_device_count((int) $user['id'], (int) $profile['id']);
 
-    $profile = effective_profile($user);
-    $preferred = (int) ($profile['default_network_id'] ?? 0);
-
-    foreach ($networks as $network) {
-        if ((int) $network['id'] === $preferred) {
-            return $network;
+        foreach ($networks as $network) {
+            $options[] = [
+                'profile' => $profile,
+                'network' => $network,
+                'used' => $used,
+                'full' => $used >= (int) $profile['max_devices'],
+                'label' => count($networks) > 1 ? $profile['name'] . ' – ' . $network['name'] : $profile['name'],
+            ];
         }
     }
 
-    return $networks[0];
+    return $options;
+}
+
+/**
+ * Option for the automatically created first device: the default profile
+ * and its default network when the user has it, otherwise the first option.
+ */
+function user_default_option(array $user): ?array
+{
+    $options = user_device_options($user);
+
+    foreach ($options as $option) {
+        $profile = $option['profile'];
+
+        if ((int) $profile['is_default'] === 1 && (int) $option['network']['id'] === (int) $profile['default_network_id']) {
+            return $option;
+        }
+    }
+
+    foreach ($options as $option) {
+        if ((int) $option['profile']['is_default'] === 1) {
+            return $option;
+        }
+    }
+
+    return $options[0] ?? null;
+}
+
+function profile_device_count(int $userId, int $profileId): int
+{
+    return (int) db_value('SELECT COUNT(*) FROM devices WHERE user_id = ? AND profile_id = ?', [$userId, $profileId]);
+}
+
+/**
+ * Which profile/network pairs (and networks) a user may currently use.
+ */
+function user_allowed_map(array $user): array
+{
+    $map = ['pairs' => [], 'networks' => []];
+
+    foreach (user_device_options($user) as $option) {
+        $profileId = (int) $option['profile']['id'];
+        $networkId = (int) $option['network']['id'];
+        $map['pairs'][$profileId][$networkId] = true;
+        $map['networks'][$networkId] = true;
+    }
+
+    return $map;
+}
+
+/**
+ * A device is allowed when its profile still belongs to the user and still
+ * includes the device's network. Devices from before profiles were stored
+ * per device only need the network to be in one of the user's profiles.
+ */
+function device_allowed(array $device, array $map): bool
+{
+    $networkId = (int) $device['network_id'];
+
+    if (empty($device['profile_id'])) {
+        return isset($map['networks'][$networkId]);
+    }
+
+    return isset($map['pairs'][(int) $device['profile_id']][$networkId]);
 }
 
 function firewall_rules(int $networkId): array

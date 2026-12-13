@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.07 – 2026-12-13
+
+- **Several profiles per user**: everyone has the default profile, plus all profiles whose Entra group they are in, plus profiles an admin assigns manually. Previously only one profile applied.
+- **Choose profile when adding a device**: *My devices* lists the user's profiles (and networks when a profile has more than one) with used/max per profile. Full profiles are shown but cannot be chosen.
+- The device limit now applies per profile, and each device remembers its profile. Losing a profile turns its devices off on the server; regaining it turns them back on.
+- Admin → Users shows each profile's source (all users / Entra group / manual), and manual profiles are set with checkboxes.
+- Fixed: long hint texts (e.g. the server public key under Settings) overflowed their card.
+- Migration 005 moves existing profile assignments and links existing devices to their profile.
+
 ## 0.06 – 2026-12-13
 
 - **Fixed:** fresh installations and upgrades from 0.01 failed with a MariaDB syntax error in migration 002 (`IF NOT EXISTS` was placed after `CONSTRAINT` instead of after `FOREIGN KEY`). Every page returned HTTP 500. Installations stuck in this state are repaired automatically when updating to 0.06.

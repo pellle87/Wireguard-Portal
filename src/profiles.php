@@ -13,39 +13,84 @@ function profile_default(): ?array
 }
 
 /**
- * Effective profile: admin override, then Entra group mapping, then default.
+ * All profiles a user holds: the default profile (everyone), profiles from
+ * Entra groups and profiles assigned manually. Ordered by priority.
  */
-function effective_profile(array $user): ?array
+function user_profiles(array $user): array
 {
-    foreach (['profile_id', 'auto_profile_id'] as $column) {
-        if (!empty($user[$column])) {
-            $profile = db_one('SELECT * FROM profiles WHERE id = ?', [$user[$column]]);
-
-            if ($profile !== null) {
-                return $profile;
-            }
-        }
-    }
-
-    return profile_default();
+    return db_all(
+        'SELECT DISTINCT p.* FROM profiles p '
+        . 'LEFT JOIN user_profiles up ON up.profile_id = p.id AND up.user_id = ? '
+        . 'WHERE p.is_default = 1 OR up.user_id IS NOT NULL '
+        . 'ORDER BY p.priority, p.name',
+        [$user['id']]
+    );
 }
 
 /**
- * Picks the first (lowest priority number) profile whose Entra group is in $groupIds.
+ * Where each of the user's profiles comes from: profile id => [default|entra|manual].
  */
-function profile_for_groups(array $groupIds): ?int
+function user_profile_sources(array $user): array
+{
+    $sources = [];
+
+    foreach (profiles_all() as $profile) {
+        if ((int) $profile['is_default'] === 1) {
+            $sources[(int) $profile['id']][] = 'default';
+        }
+    }
+
+    foreach (db_all('SELECT profile_id, source FROM user_profiles WHERE user_id = ?', [$user['id']]) as $row) {
+        $sources[(int) $row['profile_id']][] = $row['source'];
+    }
+
+    return $sources;
+}
+
+/**
+ * Replaces the user's profiles of one source. Returns true if anything changed.
+ */
+function user_set_profiles(int $userId, string $source, array $profileIds): bool
+{
+    $wanted = array_values(array_unique(array_map('intval', $profileIds)));
+    sort($wanted);
+
+    $current = array_map(
+        'intval',
+        array_column(db_all('SELECT profile_id FROM user_profiles WHERE user_id = ? AND source = ?', [$userId, $source]), 'profile_id')
+    );
+    sort($current);
+
+    if ($wanted === $current) {
+        return false;
+    }
+
+    db_exec('DELETE FROM user_profiles WHERE user_id = ? AND source = ?', [$userId, $source]);
+
+    foreach ($wanted as $profileId) {
+        db_exec('INSERT IGNORE INTO user_profiles (user_id, profile_id, source) VALUES (?, ?, ?)', [$userId, $profileId, $source]);
+    }
+
+    return true;
+}
+
+/**
+ * Ids of all profiles whose Entra group is in $groupIds.
+ */
+function profiles_for_groups(array $groupIds): array
 {
     $lookup = array_flip(array_map('strtolower', $groupIds));
+    $result = [];
 
     foreach (profiles_all() as $profile) {
         $group = strtolower((string) $profile['entra_group_id']);
 
         if ($group !== '' && isset($lookup[$group])) {
-            return (int) $profile['id'];
+            $result[] = (int) $profile['id'];
         }
     }
 
-    return null;
+    return $result;
 }
 
 /**

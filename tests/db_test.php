@@ -85,6 +85,9 @@ function check_schema(string $scenario): void
     check("$scenario: profiles.allowed_ips dropped", !column_exists('profiles', 'allowed_ips'));
     check("$scenario: users.theme", column_exists('users', 'theme'));
     check("$scenario: users.expires_at", column_exists('users', 'expires_at'));
+    check("$scenario: user_profiles table", column_exists('user_profiles', 'source'));
+    check("$scenario: devices.profile_id", column_exists('devices', 'profile_id'));
+    check("$scenario: fk_devices_profile", foreign_key_exists('devices', 'fk_devices_profile'));
     check("$scenario: fk_devices_network", foreign_key_exists('devices', 'fk_devices_network'));
     check("$scenario: fk_profiles_default_network", foreign_key_exists('profiles', 'fk_profiles_default_network'));
     check("$scenario: one network", (int) db_value('SELECT COUNT(*) FROM networks') >= 1);
@@ -149,6 +152,7 @@ check_schema('upgrade');
 check('upgrade: network taken from 0.01 settings', db_value('SELECT cidr FROM networks LIMIT 1') === '10.77.0.0/24');
 check('upgrade: device moved to the network', (int) db_value('SELECT COUNT(*) FROM devices WHERE network_id IS NOT NULL') === 1);
 check('upgrade: profile linked to network', (int) db_value('SELECT COUNT(*) FROM profile_networks') === 1);
+check('upgrade: device got the default profile', (int) db_value('SELECT COUNT(*) FROM devices WHERE profile_id IS NOT NULL') === 1);
 
 // ------------------------------------------------------------ half-applied 002 (state of a failed 0.02–0.05 install)
 reset_database();
@@ -190,21 +194,56 @@ db_exec(
 
 db_exec("INSERT INTO users (auth_source, username, role) VALUES ('local', 'test.user', 'user')");
 $user = db_one("SELECT * FROM users WHERE username = 'test.user'");
-$deviceId = device_create($user, 'Laptop', $networkId);
+$defaultProfileId = (int) db_value('SELECT id FROM profiles WHERE is_default = 1');
+$deviceId = device_create($user, 'Laptop', $defaultProfileId, $networkId);
 check('device: created', $deviceId > 0);
 
 try {
-    device_create($user, 'Sneaky', $mgmtId);
+    device_create($user, 'Sneaky', $defaultProfileId, $mgmtId);
     check('device: network outside profile refused', false);
 } catch (RuntimeException $e) {
     check('device: network outside profile refused', true);
 }
 
+// A second profile (Management, max 1 device) assigned manually.
+db_exec("INSERT INTO profiles (name, priority, is_default, default_network_id, max_devices) VALUES ('Management', 10, 0, ?, 1)", [$mgmtId]);
+$mgmtProfileId = (int) db()->lastInsertId();
+db_exec('INSERT INTO profile_networks (profile_id, network_id) VALUES (?, ?)', [$mgmtProfileId, $mgmtId]);
+
+try {
+    device_create($user, 'Not yet', $mgmtProfileId, $mgmtId);
+    check('profiles: profile not held is refused', false);
+} catch (RuntimeException $e) {
+    check('profiles: profile not held is refused', true);
+}
+
+check('profiles: assign manual profile', user_set_profiles((int) $user['id'], 'manual', [$mgmtProfileId]));
+check('profiles: unchanged assignment reports no change', !user_set_profiles((int) $user['id'], 'manual', [$mgmtProfileId]));
+check('profiles: user holds default + manual', count(user_profiles($user)) === 2);
+check('profiles: two device options', count(user_device_options($user)) === 2);
+
+$mgmtDevice = device_create($user, 'Admin laptop', $mgmtProfileId, $mgmtId);
+check('profiles: device in second profile', $mgmtDevice > 0);
+
+try {
+    device_create($user, 'Too many', $mgmtProfileId, $mgmtId);
+    check('profiles: per-profile limit enforced', false);
+} catch (RuntimeException $e) {
+    check('profiles: per-profile limit enforced', true);
+}
+
+check('profiles: both peers exported', substr_count(wg_peers_export(), '[Peer]') === 2);
+user_set_profiles((int) $user['id'], 'manual', []);
+check('profiles: removed profile drops its peer', substr_count(wg_peers_export(), '[Peer]') === 1);
+user_set_profiles((int) $user['id'], 'entra', [$mgmtProfileId]);
+check('profiles: entra-assigned profile restores peer', substr_count(wg_peers_export(), '[Peer]') === 2);
+check('profiles: groups map to profiles', profiles_for_groups([]) === []);
+
 $device = db_one('SELECT * FROM devices WHERE id = ?', [$deviceId]);
 $config = device_client_config($device);
 check('device: client config', str_contains($config, 'Endpoint = vpn.example.com:51820') && str_contains($config, 'PrivateKey = '));
 
-check('agent: one peer exported', substr_count(wg_peers_export(), '[Peer]') === 1);
+check('agent: peers exported', substr_count(wg_peers_export(), '[Peer]') === 2);
 check('agent: firewall rule exported', str_contains(wg_firewall_export(), 'RULE 10.68.0.0/24 ACCEPT 10.0.0.0/16 tcp 22,443'));
 check('agent: interface has two addresses', substr_count(wg_interface_export(), 'Address=') === 2);
 
@@ -215,7 +254,7 @@ check('agent: wait returns at once on stale version', wg_wait_for_change($versio
 
 db_exec('UPDATE users SET expires_at = (NOW() - INTERVAL 1 MINUTE) WHERE id = ?', [$user['id']]);
 check('expiry: one account handled', users_expire_due() === 1);
-check('expiry: peer removed', substr_count(wg_peers_export(), '[Peer]') === 0);
+check('expiry: peers removed', substr_count(wg_peers_export(), '[Peer]') === 0);
 check('expiry: handled only once', users_expire_due() === 0);
 
 job_record('entra_sync', 'ok', 'first');

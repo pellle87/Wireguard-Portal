@@ -45,19 +45,23 @@ if (is_post()) {
             flash('error', t('username_taken'));
         } else {
             db_exec(
-                "INSERT INTO users (auth_source, username, display_name, email, password_hash, role, profile_id, expires_at) "
-                . "VALUES ('local', ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (auth_source, username, display_name, email, password_hash, role, expires_at) "
+                . "VALUES ('local', ?, ?, ?, ?, ?, ?)",
                 [
                     $username,
                     post_str('display_name', 255) ?: $username,
                     post_str('email', 255) ?: null,
                     hash_password($password),
                     $role,
-                    $profileId,
                     $expiresAt,
                 ]
             );
             $newId = (int) db()->lastInsertId();
+
+            if ($profileId !== null) {
+                user_set_profiles($newId, 'manual', [$profileId]);
+            }
+
             audit('user_created', 'local ' . $username . ' role=' . $role . ($expiresAt !== null ? ' expires=' . $expiresAt : ''), $newId);
             flash('success', t('user_created'));
             redirect('admin/users.php?id=' . $newId);
@@ -122,11 +126,15 @@ if (is_post()) {
                 flash('success', $expiresAt === null ? t('expiry_cleared') : t('expiry_saved', ['date' => format_datetime($expiresAt)]));
                 break;
 
-            case 'set_profile':
-                $profileId = post_int('profile_id') ?: null;
-                db_exec('UPDATE users SET profile_id = ? WHERE id = ?', [$profileId, $id]);
-                wg_bump_config_version();
-                audit('user_profile_set', $target['username'] . ' profile=' . ($profileId ?? 'auto'), $id);
+            case 'set_profiles':
+                $validIds = array_map('intval', array_column(profiles_all(), 'id'));
+                $selected = array_values(array_intersect(array_map('intval', (array) ($_POST['profiles'] ?? [])), $validIds));
+
+                if (user_set_profiles($id, 'manual', $selected)) {
+                    wg_bump_config_version();
+                }
+
+                audit('user_profiles_set', $target['username'] . ' manual=' . (implode(',', $selected) ?: 'none'), $id);
                 flash('success', t('saved'));
                 break;
 
@@ -189,14 +197,15 @@ $detailId = get_int('id');
 if ($detailId > 0) {
     $target = load_target($detailId);
     $devices = db_all(
-        'SELECT d.*, n.name AS network_name FROM devices d JOIN networks n ON n.id = d.network_id '
+        'SELECT d.*, n.name AS network_name, p.name AS profile_name FROM devices d '
+        . 'JOIN networks n ON n.id = d.network_id '
+        . 'LEFT JOIN profiles p ON p.id = d.profile_id '
         . 'WHERE d.user_id = ? ORDER BY d.created_at',
         [$detailId]
     );
-    $allowedNetworkIds = array_column(user_networks($target), 'id');
-    $allowedNetworkIds = array_map('intval', $allowedNetworkIds);
+    $allowedMap = user_allowed_map($target);
+    $profileSources = user_profile_sources($target);
     $passkeyCount = (int) db_value('SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?', [$detailId]);
-    $effective = effective_profile($target);
     $isSelf = (int) $target['id'] === (int) $admin['id'];
 
     render_header($target['username']);
@@ -230,7 +239,20 @@ if ($detailId > 0) {
                         <?= e(format_datetime($target['expires_at'])) ?> <?= expiry_badge($target) ?>
                     <?php endif; ?>
                 </dd>
-                <dt><?= e(t('profile')) ?></dt><dd><?= e($effective['name'] ?? '–') ?><?= $target['profile_id'] ? ' (' . e(t('manual')) . ')' : '' ?></dd>
+                <dt><?= e(t('profiles')) ?></dt>
+                <dd>
+                    <?php foreach ($profiles as $profile): ?>
+                        <?php $sources = $profileSources[(int) $profile['id']] ?? []; ?>
+                        <?php if ($sources !== []): ?>
+                            <div>
+                                <?= e($profile['name']) ?>
+                                <?php foreach (array_unique($sources) as $source): ?>
+                                    <span class="badge"><?= e(t('profile_source_' . $source)) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
+                </dd>
                 <dt><?= e(t('mfa')) ?></dt>
                 <dd><?= (int) $target['totp_enabled'] === 1 ? 'TOTP ' : '' ?><?= $passkeyCount > 0 ? e(t('passkeys')) . ' (' . $passkeyCount . ')' : '' ?><?= ((int) $target['totp_enabled'] === 0 && $passkeyCount === 0) ? '–' : '' ?></dd>
                 <dt><?= e(t('last_login')) ?></dt><dd><?= e(format_datetime($target['last_login_at'])) ?></dd>
@@ -241,19 +263,33 @@ if ($detailId > 0) {
         <section class="card">
             <h2><?= e(t('actions')) ?></h2>
 
-            <form method="post" class="form-inline">
-                <?= csrf_field() ?>
-                <input type="hidden" name="action" value="set_profile">
-                <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
-                <label><?= e(t('profile')) ?>
-                    <select name="profile_id" data-autosubmit>
-                        <option value=""><?= e(t('profile_auto')) ?></option>
-                        <?php foreach ($profiles as $profile): ?>
-                            <option value="<?= (int) $profile['id'] ?>" <?= (int) $target['profile_id'] === (int) $profile['id'] ? 'selected' : '' ?>><?= e($profile['name']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-            </form>
+            <fieldset class="expiry">
+                <legend><?= e(t('manual_profiles')) ?></legend>
+                <form method="post">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="set_profiles">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <?php foreach ($profiles as $profile): ?>
+                        <?php
+                        $sources = $profileSources[(int) $profile['id']] ?? [];
+                        $isDefault = (int) $profile['is_default'] === 1;
+                        ?>
+                        <label class="check">
+                            <input type="checkbox" name="profiles[]" value="<?= (int) $profile['id'] ?>"
+                                <?= ($isDefault || in_array('manual', $sources, true)) ? 'checked' : '' ?>
+                                <?= $isDefault ? 'disabled' : '' ?>>
+                            <?= e($profile['name']) ?>
+                            <?php if ($isDefault): ?>
+                                <span class="muted small">(<?= e(t('profile_source_default')) ?>)</span>
+                            <?php elseif (in_array('entra', $sources, true)): ?>
+                                <span class="muted small">(<?= e(t('profile_source_entra')) ?>)</span>
+                            <?php endif; ?>
+                        </label>
+                    <?php endforeach; ?>
+                    <button type="submit" class="btn btn-small"><?= e(t('save')) ?></button>
+                </form>
+                <p class="hint"><?= e(t('manual_profiles_hint')) ?></p>
+            </fieldset>
 
             <?php if ($target['auth_source'] === 'local' && !$isSelf): ?>
                 <form method="post" class="form-inline">
@@ -363,6 +399,7 @@ if ($detailId > 0) {
                 <thead>
                 <tr>
                     <th><?= e(t('name')) ?></th>
+                    <th><?= e(t('profile')) ?></th>
                     <th><?= e(t('network')) ?></th>
                     <th>IP</th>
                     <th><?= e(t('last_handshake')) ?></th>
@@ -375,9 +412,10 @@ if ($detailId > 0) {
                 <?php foreach ($devices as $device): ?>
                     <tr>
                         <td><?= e($device['name']) ?></td>
+                        <td><?= e($device['profile_name'] ?? '–') ?></td>
                         <td>
                             <?= e($device['network_name']) ?>
-                            <?php if (!in_array((int) $device['network_id'], $allowedNetworkIds, true)): ?>
+                            <?php if (!device_allowed($device, $allowedMap)): ?>
                                 <br><span class="badge badge-warn"><?= e(t('network_no_longer_allowed')) ?></span>
                             <?php endif; ?>
                         </td>
@@ -455,9 +493,9 @@ render_header(t('nav_users'));
                 <option value="admin"><?= e(t('role_admin')) ?></option>
             </select>
         </label>
-        <label><?= e(t('profile')) ?>
+        <label><?= e(t('extra_profile')) ?>
             <select name="profile_id">
-                <option value=""><?= e(t('profile_auto')) ?></option>
+                <option value=""><?= e(t('only_default_profile')) ?></option>
                 <?php foreach ($profiles as $profile): ?>
                     <option value="<?= (int) $profile['id'] ?>"><?= e($profile['name']) ?></option>
                 <?php endforeach; ?>

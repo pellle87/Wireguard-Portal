@@ -61,7 +61,7 @@ function job_record(string $name, string $status, string $message): void
 function entra_sync(): string
 {
     $accessMembers = entra_group_users(setting('entra_access_group_id'));
-    $entraUsers = db_all("SELECT id, username, entra_oid, role, auto_profile_id FROM users WHERE auth_source = 'entra'");
+    $entraUsers = db_all("SELECT id, username, entra_oid, role FROM users WHERE auth_source = 'entra'");
 
     if ($accessMembers === [] && count($entraUsers) > 0) {
         throw new RuntimeException('Access group returned 0 members – aborting to avoid removing all users.');
@@ -96,21 +96,22 @@ function entra_sync(): string
         }
 
         $role = isset($adminMembers[$oid]) ? 'admin' : 'user';
-        $autoProfile = null;
+        $groupProfiles = [];
 
-        foreach (profiles_all() as $profile) {
-            $pid = (int) $profile['id'];
-
-            if (isset($profileMembers[$pid][$oid])) {
-                $autoProfile = $pid;
-                break;
+        foreach ($profileMembers as $profileId => $members) {
+            if (isset($members[$oid])) {
+                $groupProfiles[] = $profileId;
             }
         }
 
-        $currentAuto = $user['auto_profile_id'] === null ? null : (int) $user['auto_profile_id'];
+        $changed = user_set_profiles((int) $user['id'], 'entra', $groupProfiles);
 
-        if ($role !== $user['role'] || $autoProfile !== $currentAuto) {
-            db_exec('UPDATE users SET role = ?, auto_profile_id = ? WHERE id = ?', [$role, $autoProfile, $user['id']]);
+        if ($role !== $user['role']) {
+            db_exec('UPDATE users SET role = ? WHERE id = ?', [$role, $user['id']]);
+            $changed = true;
+        }
+
+        if ($changed) {
             $updated++;
         }
     }
