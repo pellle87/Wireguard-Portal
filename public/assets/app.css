@@ -162,10 +162,10 @@ form + .card,
 }
 
 .brand-mark {
-    background: var(--primary);
-    border-radius: 6px;
-    padding: 0.1rem 0.45rem;
-    font-family: ui-monospace, monospace;
+    display: block;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
 }
 
 .mainnav,

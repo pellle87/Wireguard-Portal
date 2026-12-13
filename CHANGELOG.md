@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12 – 2026-12-13
+
+- **Own icon**: an original shield-and-tunnel icon is used as the favicon (SVG, 32 px PNG and `favicon.ico`), as the Apple touch icon and in the top bar instead of the "wg" text.
+- README screenshots updated.
+
 ## 0.11 – 2026-12-13
 
 - Fixed: password managers (e.g. Bitwarden) treated the sign-in protection fields as login fields. The fields are renamed, and admin settings fields are marked to be ignored by Bitwarden, 1Password and LastPass.

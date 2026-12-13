@@ -12,7 +12,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="<?= e(csrf_token()) ?>">
     <meta name="base-url" content="<?= e(url('')) ?>">
-    <link rel="icon" href="data:,">
+    <link rel="icon" href="<?= e(asset('favicon.svg')) ?>" type="image/svg+xml">
+    <link rel="icon" href="<?= e(asset('favicon-32.png')) ?>" type="image/png" sizes="32x32">
+    <link rel="apple-touch-icon" href="<?= e(asset('apple-touch-icon.png')) ?>">
+    <meta name="theme-color" content="#88171a">
     <title><?= e($title) ?> – <?= e($appName) ?></title>
     <link rel="stylesheet" href="<?= e(asset('app.css')) ?>">
     <script src="<?= e(asset('jquery.min.js')) ?>"></script>
@@ -21,7 +24,7 @@
 <body>
 <header class="topbar">
     <a class="brand" href="<?= e(url('index.php')) ?>">
-        <span class="brand-mark">wg</span>
+        <img class="brand-mark" src="<?= e(asset('favicon.svg')) ?>" alt="" width="28" height="28">
         <span><?= e($appName) ?></span>
     </a>
     <?php if (!$minimal && $user !== null): ?>
