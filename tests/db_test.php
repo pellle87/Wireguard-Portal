@@ -155,7 +155,8 @@ reset_database();
 run_sql_file(APP_ROOT . '/sql/migrations/001_initial.sql');
 db()->exec('CREATE TABLE migrations (name VARCHAR(191) NOT NULL PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
 db_exec("INSERT INTO migrations (name) VALUES ('001_initial.sql')");
-run_sql_file(APP_ROOT . '/sql/migrations/002_networks_firewall.sql', 6);
+// Everything up to and including "UPDATE devices SET network_id" (the failing ALTER came next).
+run_sql_file(APP_ROOT . '/sql/migrations/002_networks_firewall.sql', 7);
 
 try {
     db_migrate();

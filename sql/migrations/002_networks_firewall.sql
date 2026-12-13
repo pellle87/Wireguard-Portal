@@ -34,20 +34,26 @@ CREATE TABLE IF NOT EXISTS profile_networks (
     CONSTRAINT fk_pn_network FOREIGN KEY (network_id) REFERENCES networks (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT IGNORE INTO networks (name, description, cidr, server_ip, allowed_ips, dns, keepalive, nat, fw_default)
-SELECT
-    'Klienter',
-    NULL,
-    COALESCE((SELECT v FROM settings WHERE k = 'wg_network'), '10.66.0.0/24'),
-    COALESCE((SELECT v FROM settings WHERE k = 'wg_server_ip'), '10.66.0.1'),
-    p.allowed_ips,
-    p.dns,
-    p.keepalive,
-    1,
-    'allow'
-FROM profiles p
-ORDER BY p.is_default DESC, p.id
-LIMIT 1;
+-- The first network is built from the 0.01 settings and default profile.
+-- Dynamic SQL keeps this re-runnable after the profile columns are dropped.
+SET @wgportal_sql := IF(
+    (SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profiles' AND COLUMN_NAME = 'allowed_ips') > 0,
+    'INSERT IGNORE INTO networks (name, description, cidr, server_ip, allowed_ips, dns, keepalive, nat, fw_default)
+        SELECT ''Klienter'', NULL,
+            COALESCE((SELECT v FROM settings WHERE k = ''wg_network''), ''10.66.0.0/24''),
+            COALESCE((SELECT v FROM settings WHERE k = ''wg_server_ip''), ''10.66.0.1''),
+            p.allowed_ips, p.dns, p.keepalive, 1, ''allow''
+        FROM profiles p
+        ORDER BY p.is_default DESC, p.id
+        LIMIT 1',
+    'INSERT IGNORE INTO networks (name, cidr, server_ip, allowed_ips, fw_default)
+        SELECT ''Klienter'', ''10.66.0.0/24'', ''10.66.0.1'', ''10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16'', ''allow''
+        FROM DUAL
+        WHERE NOT EXISTS (SELECT 1 FROM networks)'
+);
+
+EXECUTE IMMEDIATE @wgportal_sql;
 
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS network_id INT UNSIGNED NULL AFTER user_id;
 
