@@ -132,7 +132,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.release.outputs.version }}
-      # Docker Hub is optional: it is used when both secrets exist.
+      # Docker Hub is optional: it is used when both secrets exist
+      # (DOCKERHUB_USERNAME and DOCKERHUB_TOKEN, a Read/Write/Delete token).
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
