@@ -41,4 +41,17 @@ if (PHP_SAPI !== 'cli') {
     }
 }
 
-db_migrate();
+try {
+    db_migrate();
+} catch (Throwable $e) {
+    // Log the details for the administrator, show visitors a plain error.
+    error_log('wgportal: database migration failed: ' . $e->getMessage());
+
+    if (PHP_SAPI === 'cli') {
+        throw $e;
+    }
+
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit("WG Portal: the database could not be updated. See the web server error log.\n");
+}

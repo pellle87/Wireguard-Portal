@@ -101,8 +101,14 @@ function db_migrate(): void
             $statements = preg_split('/;\s*$/m', $sql) ?: [];
 
             foreach ($statements as $statement) {
-                if (trim($statement) !== '') {
+                if (trim($statement) === '') {
+                    continue;
+                }
+
+                try {
                     $pdo->exec($statement);
+                } catch (PDOException $e) {
+                    throw new RuntimeException($name . ': ' . $e->getMessage(), 0, $e);
                 }
             }
 

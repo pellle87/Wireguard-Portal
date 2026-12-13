@@ -1,0 +1,65 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  mariadb:
+    name: PHP ${{ matrix.php }} / MariaDB ${{ matrix.mariadb }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php:
+          - "8.3"
+        mariadb:
+          - "10.6"
+          - "10.11"
+          - "11.4"
+    services:
+      mariadb:
+        image: mariadb:${{ matrix.mariadb }}
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: wgportal_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_mysql, sodium, curl, mbstring, zip
+          coverage: none
+
+      - name: PHP syntax
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l > /dev/null
+
+      - name: Shell syntax
+        run: bash -n agent/wg-agent.sh docker/entrypoint.sh
+
+      - name: Database and logic tests
+        env:
+          WGPORTAL_DB_HOST: 127.0.0.1
+          WGPORTAL_DB_PORT: "3306"
+          WGPORTAL_DB_NAME: wgportal_test
+          WGPORTAL_DB_USER: root
+          WGPORTAL_DB_PASS: test
+          WGPORTAL_APP_KEY: base64:dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHQ=
+          WGPORTAL_BASE_URL: https://vpn.example.com
+        run: php tests/db_test.php

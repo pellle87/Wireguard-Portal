@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.06 – 2026-12-13
+
+- **Fixed:** fresh installations and upgrades from 0.01 failed with a MariaDB syntax error in migration 002 (`IF NOT EXISTS` was placed after `CONSTRAINT` instead of after `FOREIGN KEY`). Every page returned HTTP 500. Installations stuck in this state are repaired automatically when updating to 0.06.
+- A failed database migration now shows a plain "database could not be updated" page (HTTP 503) and logs the migration name and error, instead of a PHP fatal error.
+- **Automated tests against real MariaDB** (10.6, 10.11 and 11.4) on every push. They cover a fresh install, re-running all migrations, upgrading from 0.01 with data, recovering a half-applied migration 002, and the core logic (devices, profile/network rules, agent exports, long polling, expiry). A release is only built when all tests pass.
+
 ## 0.05 – 2026-12-13
 
 - **Time-limited accounts**: an account can be valid for N hours or days, until a given date and time, or without a limit. This can be set on any user (local or Microsoft 365) and when creating a local user.

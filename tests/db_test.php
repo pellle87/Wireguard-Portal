@@ -1,0 +1,217 @@
+<?php
+declare(strict_types=1);
+
+/*
+ * Integration tests against a real MariaDB server (run in GitHub Actions).
+ *
+ * Required environment:
+ *   WGPORTAL_DB_HOST, WGPORTAL_DB_PORT, WGPORTAL_DB_NAME, WGPORTAL_DB_USER,
+ *   WGPORTAL_DB_PASS, WGPORTAL_APP_KEY, WGPORTAL_BASE_URL
+ *
+ * The database user must be allowed to drop and create the test database.
+ * Every scenario starts from an empty database.
+ */
+
+$failures = 0;
+
+function check(string $name, bool $ok, string $detail = ''): void
+{
+    global $failures;
+
+    echo ($ok ? 'PASS ' : 'FAIL ') . $name . ($ok || $detail === '' ? '' : ' – ' . $detail) . PHP_EOL;
+
+    if (!$ok) {
+        $failures++;
+
+        // Shown as an annotation on the GitHub Actions run.
+        if (getenv('GITHUB_ACTIONS') === 'true') {
+            echo '::error title=' . $name . '::' . str_replace(["\r", "\n"], ' ', $detail) . PHP_EOL;
+        }
+    }
+}
+
+function reset_database(): void
+{
+    $name = getenv('WGPORTAL_DB_NAME');
+
+    if (!preg_match('/^[A-Za-z0-9_]+$/', (string) $name)) {
+        throw new RuntimeException('Unsafe database name.');
+    }
+
+    db()->exec('DROP DATABASE IF EXISTS `' . $name . '`');
+    db()->exec('CREATE DATABASE `' . $name . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+    db()->exec('USE `' . $name . '`');
+    settings_all(true);
+}
+
+function run_sql_file(string $file, ?int $limit = null): void
+{
+    $statements = preg_split('/;\s*$/m', (string) file_get_contents($file)) ?: [];
+    $statements = array_values(array_filter($statements, fn ($s) => trim($s) !== ''));
+
+    if ($limit !== null) {
+        $statements = array_slice($statements, 0, $limit);
+    }
+
+    foreach ($statements as $statement) {
+        db()->exec($statement);
+    }
+}
+
+function column_exists(string $table, string $column): bool
+{
+    return db_value(
+        'SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        [$table, $column]
+    ) > 0;
+}
+
+function foreign_key_exists(string $table, string $name): bool
+{
+    return db_value(
+        "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS "
+        . "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'",
+        [$table, $name]
+    ) > 0;
+}
+
+function check_schema(string $scenario): void
+{
+    $migrations = (int) db_value('SELECT COUNT(*) FROM migrations');
+    $files = count(glob(APP_ROOT . '/sql/migrations/*.sql') ?: []);
+
+    check("$scenario: all migrations recorded", $migrations === $files, "$migrations of $files");
+    check("$scenario: devices.network_id", column_exists('devices', 'network_id'));
+    check("$scenario: profiles.default_network_id", column_exists('profiles', 'default_network_id'));
+    check("$scenario: profiles.allowed_ips dropped", !column_exists('profiles', 'allowed_ips'));
+    check("$scenario: users.theme", column_exists('users', 'theme'));
+    check("$scenario: users.expires_at", column_exists('users', 'expires_at'));
+    check("$scenario: fk_devices_network", foreign_key_exists('devices', 'fk_devices_network'));
+    check("$scenario: fk_profiles_default_network", foreign_key_exists('profiles', 'fk_profiles_default_network'));
+    check("$scenario: one network", (int) db_value('SELECT COUNT(*) FROM networks') >= 1);
+}
+
+// Bootstrapping migrates whatever database it connects to; start clean afterwards.
+require dirname(__DIR__) . '/src/bootstrap.php';
+
+// ------------------------------------------------------------ fresh install
+reset_database();
+db_migrate();
+check_schema('fresh');
+
+// Running again must be a no-op.
+db_migrate();
+check('fresh: second run is a no-op', true);
+
+// ------------------------------------------------------------ re-run every migration after 001
+db_exec("DELETE FROM migrations WHERE name <> '001_initial.sql'");
+
+try {
+    db_migrate();
+    check('rerun: migrations 002+ are re-runnable', true);
+} catch (Throwable $e) {
+    check('rerun: migrations 002+ are re-runnable', false, $e->getMessage());
+}
+
+check_schema('rerun');
+
+// ------------------------------------------------------------ upgrade from 0.01 with data
+reset_database();
+run_sql_file(APP_ROOT . '/sql/migrations/001_initial.sql');
+db()->exec('CREATE TABLE migrations (name VARCHAR(191) NOT NULL PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+db_exec("INSERT INTO migrations (name) VALUES ('001_initial.sql')");
+db_exec("INSERT INTO settings (k, v) VALUES ('wg_network', '10.77.0.0/24'), ('wg_server_ip', '10.77.0.1')");
+db_exec("INSERT INTO users (auth_source, username, role) VALUES ('local', 'old.user', 'user')");
+[$priv, $pub] = wg_generate_keypair();
+db_exec(
+    'INSERT INTO devices (user_id, name, public_key, private_key_enc, psk_enc, ip_address) VALUES (1, ?, ?, ?, ?, ?)',
+    ['Old laptop', $pub, encrypt_secret($priv), encrypt_secret(wg_generate_psk()), '10.77.0.2']
+);
+
+try {
+    db_migrate();
+    check('upgrade 0.01: migrations applied', true);
+} catch (Throwable $e) {
+    check('upgrade 0.01: migrations applied', false, $e->getMessage());
+}
+
+check_schema('upgrade');
+check('upgrade: network taken from 0.01 settings', db_value('SELECT cidr FROM networks LIMIT 1') === '10.77.0.0/24');
+check('upgrade: device moved to the network', (int) db_value('SELECT COUNT(*) FROM devices WHERE network_id IS NOT NULL') === 1);
+check('upgrade: profile linked to network', (int) db_value('SELECT COUNT(*) FROM profile_networks') === 1);
+
+// ------------------------------------------------------------ half-applied 002 (state of a failed 0.02–0.05 install)
+reset_database();
+run_sql_file(APP_ROOT . '/sql/migrations/001_initial.sql');
+db()->exec('CREATE TABLE migrations (name VARCHAR(191) NOT NULL PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+db_exec("INSERT INTO migrations (name) VALUES ('001_initial.sql')");
+run_sql_file(APP_ROOT . '/sql/migrations/002_networks_firewall.sql', 6);
+
+try {
+    db_migrate();
+    check('partial 002: recovers', true);
+} catch (Throwable $e) {
+    check('partial 002: recovers', false, $e->getMessage());
+}
+
+check_schema('partial');
+
+// ------------------------------------------------------------ application logic on a fresh database
+reset_database();
+db_migrate();
+
+setting_set('wg_endpoint_host', 'vpn.example.com');
+setting_set('wg_server_pubkey', $pub);
+setting_set('entra_client_secret', 'secret-value', true);
+settings_all(true);
+check('settings: encrypted round trip', setting('entra_client_secret') === 'secret-value');
+
+$networkId = (int) db_value('SELECT MIN(id) FROM networks');
+db_exec(
+    "INSERT INTO networks (name, cidr, server_ip, allowed_ips, fw_default) VALUES ('Management', '10.68.0.0/24', '10.68.0.1', '10.0.0.0/16', 'deny')"
+);
+$mgmtId = (int) db()->lastInsertId();
+db_exec(
+    "INSERT INTO firewall_rules (network_id, position, action, destination, protocol, ports) VALUES (?, 10, 'allow', '10.0.0.0/16', 'tcp', '22,443')",
+    [$mgmtId]
+);
+
+db_exec("INSERT INTO users (auth_source, username, role) VALUES ('local', 'test.user', 'user')");
+$user = db_one("SELECT * FROM users WHERE username = 'test.user'");
+$deviceId = device_create($user, 'Laptop', $networkId);
+check('device: created', $deviceId > 0);
+
+try {
+    device_create($user, 'Sneaky', $mgmtId);
+    check('device: network outside profile refused', false);
+} catch (RuntimeException $e) {
+    check('device: network outside profile refused', true);
+}
+
+$device = db_one('SELECT * FROM devices WHERE id = ?', [$deviceId]);
+$config = device_client_config($device);
+check('device: client config', str_contains($config, 'Endpoint = vpn.example.com:51820') && str_contains($config, 'PrivateKey = '));
+
+check('agent: one peer exported', substr_count(wg_peers_export(), '[Peer]') === 1);
+check('agent: firewall rule exported', str_contains(wg_firewall_export(), 'RULE 10.68.0.0/24 ACCEPT 10.0.0.0/16 tcp 22,443'));
+check('agent: interface has two addresses', substr_count(wg_interface_export(), 'Address=') === 2);
+
+$version = wg_config_version();
+wg_bump_config_version();
+check('agent: config version increments', wg_config_version() === $version + 1);
+check('agent: wait returns at once on stale version', wg_wait_for_change($version, 5) === $version + 1);
+
+db_exec('UPDATE users SET expires_at = (NOW() - INTERVAL 1 MINUTE) WHERE id = ?', [$user['id']]);
+check('expiry: one account handled', users_expire_due() === 1);
+check('expiry: peer removed', substr_count(wg_peers_export(), '[Peer]') === 0);
+check('expiry: handled only once', users_expire_due() === 0);
+
+job_record('entra_sync', 'ok', 'first');
+job_record('entra_sync', 'ok', 'second');
+check('jobs: upsert', db_value("SELECT last_message FROM jobs WHERE name = 'entra_sync'") === 'second');
+
+record_failed_login('someone');
+check('auth: login attempts recorded', (int) db_value('SELECT COUNT(*) FROM login_attempts') === 1);
+
+echo PHP_EOL . ($failures === 0 ? 'ALL TESTS PASSED' : $failures . ' TEST(S) FAILED') . PHP_EOL;
+exit($failures === 0 ? 0 : 1);

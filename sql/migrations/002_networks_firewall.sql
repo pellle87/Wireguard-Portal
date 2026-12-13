@@ -55,11 +55,11 @@ UPDATE devices SET network_id = (SELECT MIN(id) FROM networks) WHERE network_id 
 
 ALTER TABLE devices
     MODIFY network_id INT UNSIGNED NOT NULL,
-    ADD CONSTRAINT IF NOT EXISTS fk_devices_network FOREIGN KEY (network_id) REFERENCES networks (id);
+    ADD CONSTRAINT fk_devices_network FOREIGN KEY IF NOT EXISTS (network_id) REFERENCES networks (id);
 
 ALTER TABLE profiles
     ADD COLUMN IF NOT EXISTS default_network_id INT UNSIGNED NULL AFTER is_default,
-    ADD CONSTRAINT IF NOT EXISTS fk_profiles_default_network FOREIGN KEY (default_network_id) REFERENCES networks (id) ON DELETE SET NULL;
+    ADD CONSTRAINT fk_profiles_default_network FOREIGN KEY IF NOT EXISTS (default_network_id) REFERENCES networks (id) ON DELETE SET NULL;
 
 INSERT IGNORE INTO profile_networks (profile_id, network_id)
 SELECT p.id, (SELECT MIN(id) FROM networks) FROM profiles p;

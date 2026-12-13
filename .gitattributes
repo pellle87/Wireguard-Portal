@@ -4,3 +4,4 @@
 .dockerignore export-ignore
 *.sh text eol=lf
 docs export-ignore
+tests export-ignore
