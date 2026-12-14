@@ -27,7 +27,12 @@ if (is_post()) {
         $new = (string) ($_POST['new_password'] ?? '');
         $confirm = (string) ($_POST['new_password_confirm'] ?? '');
 
-        if (verify_local_password($user['username'], $current) === null) {
+        $reauth = 'reauth:' . $user['username'];
+
+        if (login_throttled($reauth)) {
+            flash('error', t('too_many_attempts'));
+        } elseif (verify_local_password($user['username'], $current) === null) {
+            record_failed_login($reauth);
             flash('error', t('invalid_credentials'));
         } elseif (!password_is_strong_enough($new)) {
             flash('error', t('password_too_short'));
@@ -35,6 +40,7 @@ if (is_post()) {
             flash('error', t('password_mismatch'));
         } else {
             db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [hash_password($new), $user['id']]);
+            user_revoke_sessions((int) $user['id'], true);
             audit('password_changed', '', (int) $user['id']);
             flash('success', t('password_changed'));
         }
@@ -68,10 +74,16 @@ if (is_post()) {
     }
 
     if ($isLocal && $action === 'totp_disable') {
-        if (verify_local_password($user['username'], (string) ($_POST['current_password'] ?? '')) === null) {
+        $reauth = 'reauth:' . $user['username'];
+
+        if (login_throttled($reauth)) {
+            flash('error', t('too_many_attempts'));
+        } elseif (verify_local_password($user['username'], (string) ($_POST['current_password'] ?? '')) === null) {
+            record_failed_login($reauth);
             flash('error', t('invalid_credentials'));
         } else {
             db_exec('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$user['id']]);
+            user_revoke_sessions((int) $user['id'], true);
             audit('totp_disabled', '', (int) $user['id']);
             flash('success', t('totp_disabled_msg'));
         }

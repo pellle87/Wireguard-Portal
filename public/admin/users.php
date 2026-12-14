@@ -158,6 +158,7 @@ if (is_post()) {
                     flash('error', t('password_too_short'));
                 } else {
                     db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [hash_password($password), $id]);
+                    user_revoke_sessions($id, $isSelf);
                     audit('password_reset', $target['username'], $id);
                     flash('success', t('password_changed'));
                 }
@@ -166,6 +167,7 @@ if (is_post()) {
             case 'reset_mfa':
                 db_exec('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$id]);
                 db_exec('DELETE FROM webauthn_credentials WHERE user_id = ?', [$id]);
+                user_revoke_sessions($id, $isSelf);
                 audit('mfa_reset', $target['username'], $id);
                 flash('success', t('mfa_reset_done'));
                 break;

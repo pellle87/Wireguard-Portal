@@ -87,6 +87,7 @@ function check_schema(string $scenario): void
     check("$scenario: users.expires_at", column_exists('users', 'expires_at'));
     check("$scenario: user_profiles table", column_exists('user_profiles', 'source'));
     check("$scenario: profile_groups table", column_exists('profile_groups', 'entra_group_id'));
+    check("$scenario: users.auth_version", column_exists('users', 'auth_version'));
     check("$scenario: devices.profile_id", column_exists('devices', 'profile_id'));
     check("$scenario: fk_devices_profile", foreign_key_exists('devices', 'fk_devices_profile'));
     check("$scenario: fk_devices_network", foreign_key_exists('devices', 'fk_devices_network'));
@@ -268,6 +269,11 @@ check('jobs: upsert', db_value("SELECT last_message FROM jobs WHERE name = 'entr
 
 record_failed_login('someone');
 check('auth: login attempts recorded', (int) db_value('SELECT COUNT(*) FROM login_attempts') === 1);
+
+// Revoking sessions bumps the user's auth version.
+$before = (int) db_value('SELECT auth_version FROM users WHERE id = ?', [$user['id']]);
+user_revoke_sessions((int) $user['id']);
+check('auth: sessions revoked', (int) db_value('SELECT auth_version FROM users WHERE id = ?', [$user['id']]) === $before + 1);
 
 // Brute-force limits from settings.
 setting_set('login_max_per_account', '3');

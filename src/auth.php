@@ -35,7 +35,11 @@ function current_user(bool $reload = false): ?array
 
     $row = db_one('SELECT * FROM users WHERE id = ?', [(int) $_SESSION['uid']]);
 
-    if ($row === null || account_block_reason($row) !== null) {
+    // auth_version changes when the password or MFA is reset: every other
+    // session of that user is then signed out.
+    $sessionVersion = (int) ($_SESSION['auth_version'] ?? -1);
+
+    if ($row === null || account_block_reason($row) !== null || (int) $row['auth_version'] !== $sessionVersion) {
         unset($_SESSION['uid']);
 
         return null;
@@ -104,6 +108,8 @@ function login_user(array $user, string $method): void
     unset($_SESSION['pending_uid'], $_SESSION['pending_method']);
 
     $_SESSION['uid'] = (int) $user['id'];
+    $_SESSION['auth_version'] = (int) ($user['auth_version'] ?? 0);
+    $_SESSION['login_at'] = time();
     $_SESSION['login_method'] = $method;
     $_SESSION['mfa_setup_required'] = false;
 
@@ -117,6 +123,20 @@ function login_user(array $user, string $method): void
 
     if ($fresh !== null) {
         ensure_first_device($fresh);
+    }
+}
+
+/**
+ * Signs out all sessions of a user. The current session stays signed in
+ * when $keepCurrent is true (e.g. after changing one's own password).
+ */
+function user_revoke_sessions(int $userId, bool $keepCurrent = false): void
+{
+    db_exec('UPDATE users SET auth_version = auth_version + 1 WHERE id = ?', [$userId]);
+
+    if ($keepCurrent && (int) ($_SESSION['uid'] ?? 0) === $userId) {
+        $_SESSION['auth_version'] = (int) db_value('SELECT auth_version FROM users WHERE id = ?', [$userId]);
+        session_regenerate_id(true);
     }
 }
 

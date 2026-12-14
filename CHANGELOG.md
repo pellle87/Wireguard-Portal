@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13 – 2026-12-14
+
+**Not indexed, low profile**
+
+- Every response carries `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex`; pages also have a `robots` meta tag, and `robots.txt` disallows everything.
+- `Referrer-Policy: no-referrer`, plus `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and `X-Permitted-Cross-Domain-Policies` headers.
+- The session cookie is renamed to the neutral `sid` (everyone signs in again once), and the version number in the footer is only shown to administrators.
+
+**Security review fixes**
+
+- Docker image: directory listings, `mod_autoindex`, `mod_status` and the CGI alias are disabled. Nothing outside `public/` can be served, ETags and `TRACE` are off, and PHP errors are never displayed.
+- Changing your password or turning off TOTP, and an admin resetting a password or MFA, now signs out the user's other sessions (new `auth_version`, migration 007).
+- Sessions now also end 12 hours after sign-in (absolute limit), in addition to the 8-hour idle limit.
+- Re-entering the current password on *My profile* is now covered by the brute-force limits.
+
 ## 0.12 – 2026-12-13
 
 - **Own icon**: an original shield-and-tunnel icon is used as the favicon (SVG, 32 px PNG and `favicon.ico`), as the Apple touch icon and in the top bar instead of the "wg" text.

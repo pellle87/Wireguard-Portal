@@ -20,12 +20,21 @@ RUN apt-get update \
 ENV APACHE_DOCUMENT_ROOT=/var/www/wgportal/public
 ENV WGPORTAL_DOCKER=1
 
+COPY docker/apache-wgportal.conf /etc/apache2/conf-available/zz-wgportal.conf
+
 RUN sed -ri 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-available/*.conf \
-    && sed -ri 's!/var/www/!/var/www/wgportal/public!g' /etc/apache2/apache2.conf \
-    && echo 'ServerTokens Prod' > /etc/apache2/conf-enabled/zz-wgportal.conf \
-    && echo 'ServerSignature Off' >> /etc/apache2/conf-enabled/zz-wgportal.conf \
+    && a2enconf zz-wgportal \
+    && a2enmod headers \
+    && a2dismod -f autoindex status \
+    && (a2disconf serve-cgi-bin || true) \
     && mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
-    && echo 'expose_php = Off' > "$PHP_INI_DIR/conf.d/zz-wgportal.ini"
+    && { \
+        echo 'expose_php = Off'; \
+        echo 'display_errors = Off'; \
+        echo 'session.cookie_httponly = 1'; \
+        echo 'session.use_strict_mode = 1'; \
+        echo 'session.use_only_cookies = 1'; \
+    } > "$PHP_INI_DIR/conf.d/zz-wgportal.ini"
 
 COPY --chown=root:root . /var/www/wgportal
 COPY docker/entrypoint.sh /usr/local/bin/wgportal-entrypoint

@@ -205,9 +205,15 @@ function normalize_proxy_list(string $input): ?string
 
 function send_security_headers(): void
 {
+    header_remove('X-Powered-By');
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
-    header('Referrer-Policy: same-origin');
+    header('Referrer-Policy: no-referrer');
+    header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+    header('Cross-Origin-Opener-Policy: same-origin');
+    header('Cross-Origin-Resource-Policy: same-origin');
+    header('X-Permitted-Cross-Domain-Policies: none');
     header(
         "Content-Security-Policy: default-src 'self'; img-src 'self' data:; script-src 'self'; "
         . "style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://login.microsoftonline.com"
@@ -220,7 +226,8 @@ function send_security_headers(): void
 
 function start_session(): void
 {
-    session_name('wgportal');
+    // A neutral cookie name that does not reveal what the site is.
+    session_name('sid');
     session_set_cookie_params([
         'lifetime' => 0,
         'path' => base_path(),
@@ -232,9 +239,12 @@ function start_session(): void
     session_start();
 
     $idleLimit = 60 * 60 * 8;
+    $absoluteLimit = 60 * 60 * 12;
     $now = time();
+    $idle = isset($_SESSION['last_activity']) && ($now - (int) $_SESSION['last_activity']) > $idleLimit;
+    $tooOld = isset($_SESSION['login_at']) && ($now - (int) $_SESSION['login_at']) > $absoluteLimit;
 
-    if (isset($_SESSION['last_activity']) && ($now - (int) $_SESSION['last_activity']) > $idleLimit) {
+    if ($idle || $tooOld) {
         $_SESSION = [];
         session_regenerate_id(true);
     }

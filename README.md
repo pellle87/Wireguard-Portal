@@ -407,12 +407,28 @@ The public signing keys are in [`keys/`](keys/).
 - Client private keys, preshared keys, TOTP secrets and the Entra client secret are encrypted at rest (libsodium `secretbox`).
 - Only the device owner can view or download a configuration. Administrators can't.
 - Disabling a user (or an account expiring) turns off all of the user's tunnels on the server within seconds. Enabling the user again restores the same configurations.
-- Passwords are hashed with Argon2id, and the session is regenerated on login.
+- Passwords are hashed with Argon2id, and the session is regenerated on login. Sessions end after 8 hours of inactivity or 12 hours in total. Changing or resetting a password, or resetting MFA, signs out the user's other sessions.
 - **Brute-force protection**: failed password, TOTP and passkey attempts are counted per account and per IP address. The limits are set under **Admin → Settings → Sign-in protection and proxy** (default 5 per account / 20 per IP within 15 minutes). Blocked accounts and IPs are listed there and can be unblocked, and every block is written to the audit log.
 - **Real client IP behind a reverse proxy**: add your proxy (e.g. Nginx Proxy Manager, as IP or CIDR) under the same settings. The portal then reads the client address from `X-Forwarded-For` (right to left, skipping trusted proxies, so a forged left-most entry is ignored) or `X-Real-IP`. The settings page shows which IP the portal sees and warns when a proxy is not trusted yet.
 - Every form is protected by a CSRF token, and a strict Content-Security-Policy is set (no inline scripts).
 - The agent validates every peer, firewall and interface line with strict patterns before applying it.
 - Releases are signed with two independent algorithms: Ed25519 and ML-DSA-65.
+
+**Staying out of sight.** The portal asks search engines and other crawlers not to index it, in four ways:
+
+- an `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex` header on every response (the Docker image adds it to static files too)
+- a `robots` meta tag on every page
+- a `robots.txt` that disallows everything
+- `Referrer-Policy: no-referrer`, so other sites never learn the portal's URL from links
+
+It also gives away as little as possible:
+
+- the session cookie has a neutral name
+- the version number is only shown to administrators
+- the server signature and `X-Powered-By` are removed
+- directory listings and Apache's status and CGI endpoints are disabled in the image
+
+For extra privacy, consider not publishing the portal on a guessable hostname, and restricting it to known IP ranges in your reverse proxy.
 
 Please report vulnerabilities privately via GitHub Security Advisories.
 
