@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16 – 2026-12-14
+
+- Spacing between a table and the form below it in a card. For example, *Add passkey* on My profile no longer sits against the passkey list.
+
 ## 0.15 – 2026-12-14
 
 **OpenID Connect: Pocket ID, Authentik, Keycloak and others**

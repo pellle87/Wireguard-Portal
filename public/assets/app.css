@@ -500,6 +500,11 @@ form.inline {
     margin: -0.25rem 0;
 }
 
+/* Space between a table and a form or text that follows it in a card. */
+.card .table + * {
+    margin-top: 1rem;
+}
+
 .table tr.row-selected td {
     background: var(--warn-bg);
 }
