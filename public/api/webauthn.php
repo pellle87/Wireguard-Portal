@@ -16,9 +16,15 @@ $action = (string) ($input['action'] ?? '');
 try {
     switch ($action) {
         case 'login_options':
-            json_response(webauthn_login_options());
-
         case 'login_verify':
+            if (!passkey_login_allowed()) {
+                json_response(['error' => t('passkey_login_off')], 403);
+            }
+
+            if ($action === 'login_options') {
+                json_response(webauthn_login_options());
+            }
+
             if (login_throttled('passkey:' . client_ip())) {
                 json_response(['error' => t('too_many_attempts')], 429);
             }
@@ -61,7 +67,10 @@ try {
 
             $name = mb_substr(trim((string) ($input['name'] ?? '')), 0, 100);
             webauthn_register($user, (array) ($input['credential'] ?? []), $name !== '' ? $name : 'Passkey');
-            $_SESSION['mfa_setup_required'] = false;
+            // With passkey sign-in off, a passkey doesn't replace the authenticator app.
+            if (($_SESSION['mfa_setup_required'] ?? false) !== 'totp') {
+                $_SESSION['mfa_setup_required'] = false;
+            }
             audit('passkey_added', $name, (int) $user['id']);
             json_response(['ok' => true]);
 

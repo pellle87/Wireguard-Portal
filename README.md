@@ -31,7 +31,7 @@ Users sign in, and their first VPN connection is created automatically. They can
   - Microsoft 365 / Entra ID (OpenID Connect with PKCE and a verified ID token signature). Access is limited to one group, for example a group synced from on-prem Active Directory.
   - Any standard OpenID Connect provider: Pocket ID, Authentik, Keycloak, Authelia, Zitadel and others. Access, admin rights and profiles come from the provider's groups.
   - Local accounts with password, password + TOTP, or passkey (WebAuthn). The portal can also run with local accounts only.
-  - Password sign-in can be turned off entirely (passkeys and SSO only). Recovery codes cover a lost passkey.
+  - Password sign-in can be turned off entirely (passkeys and SSO only), and passkeys too (SSO only). Recovery codes cover a lost passkey.
 - **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
 - **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
 - **Firewall per network**: ordered allow/block rules (destination, protocol, ports) that can be added, edited and reordered, plus a default action. The agent enforces them with iptables on the WireGuard host.
@@ -388,7 +388,11 @@ Token validation:
 - the password form and the TOTP step
 - the `?local=1` emergency sign-in
 
-What remains is passkeys and SSO (Entra or OIDC). The option can only be turned on while at least one active local administrator has a passkey. The portal also refuses to do the following to the last such administrator: delete their last passkey, disable or demote them, or reset their MFA. If no administrator with a passkey is left anyway (for example, the account expired), password sign-in turns itself back on, so nobody is locked out.
+What remains is passkeys and SSO (Entra or OIDC). The option can only be turned on while at least one active administrator can sign in another way: a local administrator with a passkey, or an administrator who signs in through OIDC or Microsoft 365.
+
+**SSO only:** *Turn off passkey sign-in for local accounts* also removes passkey sign-in. With both options on, the login page only shows the SSO buttons. It can only be turned on while at least one active administrator signs in through OIDC or Microsoft 365.
+
+The portal refuses to remove the last administrator who can still sign in. It won't delete their last passkey, disable or demote them, or reset their MFA. If no such administrator is left anyway (for example, the account expired or the provider was turned off), the switched-off methods turn themselves back on, so nobody is locked out.
 
 **Recovery codes:** local users create ten one-time codes under **My profile → Recovery codes**. A code replaces a lost passkey or authenticator app once. The user signs in at *Lost your passkey? Use a recovery code* with:
 
@@ -404,6 +408,7 @@ Right after that they must register a new passkey before they can do anything el
 
 ```bash
 php bin/wgportal.php password-login on          # turn password sign-in back on
+php bin/wgportal.php passkey-login on           # turn passkey sign-in back on
 php bin/wgportal.php recovery-code <username>   # one-time code, valid 24 hours
 ```
 

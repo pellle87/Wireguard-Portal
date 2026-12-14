@@ -139,24 +139,82 @@ function passkey_admin_count(?int $excludeUserId = null): int
 }
 
 /**
- * Whether signing in with username and password is possible.
- * The setting only takes effect while at least one administrator can sign
- * in with a passkey, so the portal can never lock everyone out.
+ * Active administrators who sign in through an enabled identity provider
+ * (OpenID Connect or Microsoft 365).
  */
-function password_login_allowed(): bool
+function sso_admin_count(?int $excludeUserId = null): int
 {
-    return !setting_bool('password_login_disabled') || passkey_admin_count() === 0;
+    $sources = [];
+
+    if (oidc_enabled()) {
+        $sources[] = "'oidc'";
+    }
+
+    if (entra_enabled()) {
+        $sources[] = "'entra'";
+    }
+
+    if ($sources === []) {
+        return 0;
+    }
+
+    $admins = db_all(
+        "SELECT * FROM users WHERE role = 'admin' AND status = 'active' AND auth_source IN (" . implode(', ', $sources) . ')'
+    );
+
+    $count = 0;
+
+    foreach ($admins as $admin) {
+        if ((int) $admin['id'] !== $excludeUserId && account_block_reason($admin) === null) {
+            $count++;
+        }
+    }
+
+    return $count;
 }
 
 /**
- * Whether removing a passkey (or the whole admin) would leave no
- * administrator with a passkey while password sign-in is turned off.
+ * Whether local accounts can sign in with a passkey. The setting only takes
+ * effect while at least one administrator can sign in through SSO.
+ */
+function passkey_login_allowed(): bool
+{
+    return !setting_bool('passkey_login_disabled') || sso_admin_count() === 0;
+}
+
+/**
+ * Administrators who can still sign in when passwords are off:
+ * through SSO, or with a passkey while passkeys are allowed.
+ */
+function admin_fallback_count(?int $excludeUserId = null): int
+{
+    $passkeys = passkey_login_allowed() ? passkey_admin_count($excludeUserId) : 0;
+
+    return $passkeys + sso_admin_count($excludeUserId);
+}
+
+/**
+ * Whether signing in with username and password is possible.
+ * The setting only takes effect while at least one administrator can sign
+ * in another way (passkey or SSO), so the portal can never lock everyone out.
+ */
+function password_login_allowed(): bool
+{
+    return !setting_bool('password_login_disabled') || admin_fallback_count() === 0;
+}
+
+/**
+ * Whether removing this user (or their admin role, or their last passkey)
+ * would leave no administrator able to sign in with the local sign-in
+ * methods that are turned off.
  */
 function would_lock_out_admins(int $userId): bool
 {
-    return setting_bool('password_login_disabled')
-        && passkey_admin_count() > 0
-        && passkey_admin_count($userId) === 0;
+    if (setting_bool('password_login_disabled') && admin_fallback_count() > 0 && admin_fallback_count($userId) === 0) {
+        return true;
+    }
+
+    return setting_bool('passkey_login_disabled') && sso_admin_count() > 0 && sso_admin_count($userId) === 0;
 }
 
 function auth_source_label(string $source): string

@@ -16,12 +16,22 @@ if (is_post()) {
         setting_set('local_login_enabled', isset($_POST['local_login_enabled']) ? '1' : '0');
         setting_set('local_require_mfa', isset($_POST['local_require_mfa']) ? '1' : '0');
 
-        $disablePasswords = isset($_POST['password_login_disabled']);
+        // Passkeys first: whether passwords can be turned off depends on it.
+        $disablePasskeys = isset($_POST['passkey_login_disabled']);
 
-        if ($disablePasswords && passkey_admin_count() === 0) {
-            $errors[] = t('password_off_needs_passkey');
+        if ($disablePasskeys && sso_admin_count() === 0) {
+            $errors[] = t('passkey_off_needs_sso');
         } else {
-            setting_set('password_login_disabled', $disablePasswords ? '1' : '0');
+            setting_set('passkey_login_disabled', $disablePasskeys ? '1' : '0');
+        }
+
+        $disablePasswords = isset($_POST['password_login_disabled']);
+        $previous = setting('password_login_disabled');
+        setting_set('password_login_disabled', $disablePasswords ? '1' : '0');
+
+        if ($disablePasswords && admin_fallback_count() === 0) {
+            setting_set('password_login_disabled', $previous);
+            $errors[] = t('password_off_needs_passkey');
         }
     }
 
@@ -232,18 +242,34 @@ render_header(t('nav_settings'));
         <label class="check"><input type="checkbox" name="local_login_enabled" value="1" <?= setting_bool('local_login_enabled') ? 'checked' : '' ?>> <?= e(t('local_login_enabled')) ?></label>
         <label class="check"><input type="checkbox" name="local_require_mfa" value="1" <?= setting_bool('local_require_mfa') ? 'checked' : '' ?>> <?= e(t('local_require_mfa')) ?></label>
         <p class="hint full"><?= e(t('local_login_hint')) ?></p>
-        <?php $passkeyAdmins = passkey_admin_count(); ?>
+        <?php
+        $passkeyAdmins = passkey_admin_count();
+        $ssoAdmins = sso_admin_count();
+        $passwordPossible = $ssoAdmins > 0 || $passkeyAdmins > 0;
+        ?>
         <label class="check full">
             <input type="checkbox" name="password_login_disabled" value="1"
                 <?= setting_bool('password_login_disabled') ? 'checked' : '' ?>
-                <?= $passkeyAdmins === 0 && !setting_bool('password_login_disabled') ? 'disabled' : '' ?>>
+                <?= !$passwordPossible && !setting_bool('password_login_disabled') ? 'disabled' : '' ?>>
             <?= e(t('password_login_disabled')) ?>
         </label>
         <p class="hint full">
-            <?= e(t('password_login_disabled_hint', ['n' => $passkeyAdmins])) ?>
+            <?= e(t('password_login_disabled_hint', ['n' => $passkeyAdmins, 'sso' => $ssoAdmins])) ?>
         </p>
-        <?php if (setting_bool('password_login_disabled') && $passkeyAdmins === 0): ?>
+        <?php if (setting_bool('password_login_disabled') && password_login_allowed()): ?>
             <div class="alert alert-warning full"><?= e(t('password_off_inactive')) ?></div>
+        <?php endif; ?>
+        <label class="check full">
+            <input type="checkbox" name="passkey_login_disabled" value="1"
+                <?= setting_bool('passkey_login_disabled') ? 'checked' : '' ?>
+                <?= $ssoAdmins === 0 && !setting_bool('passkey_login_disabled') ? 'disabled' : '' ?>>
+            <?= e(t('passkey_login_disabled')) ?>
+        </label>
+        <p class="hint full">
+            <?= e(t('passkey_login_disabled_hint', ['sso' => $ssoAdmins])) ?>
+        </p>
+        <?php if (setting_bool('passkey_login_disabled') && passkey_login_allowed()): ?>
+            <div class="alert alert-warning full"><?= e(t('passkey_off_inactive')) ?></div>
         <?php endif; ?>
         <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
     </form>

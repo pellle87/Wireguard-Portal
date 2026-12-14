@@ -41,6 +41,7 @@ function settings_defaults(): array
         'entra_button_label' => 'Microsoft 365',
 
         'password_login_disabled' => '0',
+        'passkey_login_disabled' => '0',
 
         'oidc_enabled' => '0',
         'oidc_button_label' => 'Pocket ID',

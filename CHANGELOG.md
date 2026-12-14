@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17 – 2026-12-14
+
+- **SSO only:** new setting that turns off passkey sign-in for local accounts. It can only be enabled while an active administrator signs in through OpenID Connect or Microsoft 365. Together with *Turn off password sign-in*, the login page only offers SSO.
+- An administrator who signs in through SSO now also counts when turning off password sign-in. A local admin passkey is no longer required.
+- The last administrator who can still sign in is protected against deletion, disabling and demotion. If none is left anyway, the switched-off methods turn themselves back on.
+- CLI: `php bin/wgportal.php passkey-login on|off`.
+
 ## 0.16 – 2026-12-14
 
 - Spacing between a table and the form below it in a card. For example, *Add passkey* on My profile no longer sits against the passkey list.

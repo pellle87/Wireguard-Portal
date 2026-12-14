@@ -485,4 +485,28 @@ db_exec('UPDATE users SET expires_at = NULL WHERE id = ?', [$bossId]);
 setting_set('password_login_disabled', '0');
 check('passwordless: setting off', password_login_allowed());
 
+// SSO-only: passkeys off while an administrator signs in through OIDC.
+setting_set('passkey_login_disabled', '1');
+check('sso-only: passkeys stay on without an SSO admin', sso_admin_count() === 0 && passkey_login_allowed());
+
+db_exec("INSERT INTO users (auth_source, username, oidc_sub, role) VALUES ('oidc', 'sso-boss', 'pocket-admin', 'admin')");
+$ssoBossId = (int) db()->lastInsertId();
+check('sso-only: SSO admin counted', sso_admin_count() === 1);
+check('sso-only: passkeys off with an SSO admin', !passkey_login_allowed());
+check('sso-only: last SSO admin is protected', would_lock_out_admins($ssoBossId));
+
+setting_set('password_login_disabled', '1');
+check('sso-only: passwords off, SSO admin is enough', !password_login_allowed());
+check('sso-only: passkey admin no longer counts as fallback', admin_fallback_count() === 1);
+
+setting_set('oidc_enabled', '0');
+check('sso-only: provider off, passkeys back on', passkey_login_allowed());
+check('sso-only: provider off, passkey admin keeps passwords off', !password_login_allowed());
+setting_set('oidc_enabled', '1');
+
+db_exec("UPDATE users SET status = 'disabled' WHERE id = ?", [$ssoBossId]);
+check('sso-only: disabled SSO admin does not count', passkey_login_allowed());
+setting_set('passkey_login_disabled', '0');
+setting_set('password_login_disabled', '0');
+
 exit($failures === 0 ? 0 : 1);

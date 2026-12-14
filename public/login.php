@@ -19,7 +19,7 @@ $breakGlass = get_str('local') === '1';
 $showPassword = $passwordAllowed && ($localEnabled || $breakGlass);
 
 // Passkeys always work for administrators, and for everyone when local sign-in is on.
-$showPasskey = $localEnabled || $breakGlass || !$passwordAllowed;
+$showPasskey = passkey_login_allowed() && ($localEnabled || $breakGlass || !$passwordAllowed);
 $sso = entra_enabled() || oidc_enabled();
 $error = null;
 
@@ -117,8 +117,13 @@ render_header(t('login_title'), true);
             <?= e(t('login_passkey')) ?>
         </button>
         <div class="alert alert-error hidden" id="passkey-error"></div>
+    <?php endif; ?>
+
+    <?php if ($showPassword || $showPasskey): ?>
         <p class="center small">
-            <a href="<?= e(url('login_recovery.php' . ($localEnabled ? '' : '?local=1'))) ?>"><?= e(t('use_recovery_code')) ?></a>
+            <a href="<?= e(url('login_recovery.php' . ($localEnabled ? '' : '?local=1'))) ?>">
+                <?= e(t($showPasskey ? 'use_recovery_code' : 'use_recovery_code_app')) ?>
+            </a>
         </p>
     <?php endif; ?>
 

@@ -238,6 +238,9 @@ render_header(t('nav_profile'));
 
         <section class="card" id="passkeys">
             <h2><?= e(t('passkeys')) ?></h2>
+            <?php if (!passkey_login_allowed()): ?>
+                <p class="muted"><?= e(t('passkeys_unused')) ?></p>
+            <?php endif; ?>
             <?php if ($passkeys === []): ?>
                 <p class="muted"><?= e(t('passkeys_none')) ?></p>
             <?php else: ?>
@@ -260,6 +263,7 @@ render_header(t('nav_profile'));
                     </tbody>
                 </table>
             <?php endif; ?>
+            <?php if (passkey_login_allowed()): ?>
             <div class="form-inline">
                 <input type="text" id="passkey-name" maxlength="100" placeholder="<?= e(t('passkey_name_placeholder')) ?>">
                 <button type="button" class="btn" id="passkey-register"
@@ -268,6 +272,7 @@ render_header(t('nav_profile'));
                 </button>
             </div>
             <div class="alert alert-error hidden" id="passkey-register-error"></div>
+            <?php endif; ?>
         </section>
     </div>
 

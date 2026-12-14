@@ -16,7 +16,13 @@ if (current_user() !== null) {
 
 $localEnabled = setting_bool('local_login_enabled');
 $passwordAllowed = password_login_allowed();
+$passkeyAllowed = passkey_login_allowed();
 $error = null;
+
+// Only SSO left: a recovery code has nothing to restore.
+if (!$passwordAllowed && !$passkeyAllowed) {
+    redirect('login.php');
+}
 
 if (is_post()) {
     csrf_check();
@@ -57,6 +63,11 @@ if (is_post()) {
 
             // A new passkey is the only way back in when passwords are off.
             $_SESSION['mfa_setup_required'] = $passwordAllowed ? true : 'passkey';
+
+            // With passkeys off, the authenticator app is the way back in.
+            if (!$passkeyAllowed) {
+                $_SESSION['mfa_setup_required'] = 'totp';
+            }
             redirect('profile.php');
         }
     }
