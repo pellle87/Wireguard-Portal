@@ -16,32 +16,59 @@ function jobs_run_due(bool $force = false): void
         error_log('wgportal update check: ' . $e->getMessage());
     }
 
-    if (!entra_enabled()) {
-        return;
+    if (entra_enabled()) {
+        job_run('entra_sync', (int) setting('entra_sync_minutes', '5'), 'entra_sync', $force);
     }
 
-    $interval = max(1, (int) setting('entra_sync_minutes', '5')) * 60;
-    $last = db_value("SELECT last_run_at FROM jobs WHERE name = 'entra_sync'");
+    if (oidc_enabled()) {
+        job_run('oidc_check', (int) setting('oidc_check_minutes', '60'), 'oidc_check_users', $force);
+    }
+}
+
+/**
+ * Background jobs of the enabled identity providers: label => job name.
+ */
+function identity_jobs(): array
+{
+    $jobs = [];
+
+    if (entra_enabled()) {
+        $jobs['Microsoft 365'] = 'entra_sync';
+    }
+
+    if (oidc_enabled()) {
+        $jobs[oidc_label()] = 'oidc_check';
+    }
+
+    return $jobs;
+}
+
+/**
+ * Runs $function when the job's interval has passed (one runner at a time).
+ */
+function job_run(string $name, int $minutes, callable $function, bool $force): void
+{
+    $interval = max(1, $minutes) * 60;
+    $last = db_value('SELECT last_run_at FROM jobs WHERE name = ?', [$name]);
 
     if (!$force && $last !== null && strtotime((string) $last) > time() - $interval) {
         return;
     }
 
-    $locked = (int) db_value("SELECT GET_LOCK('wgportal_entra_sync', 0)");
+    $lock = 'wgportal_' . $name;
 
-    if ($locked !== 1) {
+    if ((int) db_value('SELECT GET_LOCK(?, 0)', [$lock]) !== 1) {
         return;
     }
 
     try {
-        job_record('entra_sync', 'running', '');
-        $message = entra_sync();
-        job_record('entra_sync', 'ok', $message);
+        job_record($name, 'running', '');
+        job_record($name, 'ok', (string) $function());
     } catch (Throwable $e) {
-        job_record('entra_sync', 'error', $e->getMessage());
-        error_log('wgportal entra_sync: ' . $e->getMessage());
+        job_record($name, 'error', $e->getMessage());
+        error_log('wgportal ' . $name . ': ' . $e->getMessage());
     } finally {
-        db_value("SELECT RELEASE_LOCK('wgportal_entra_sync')");
+        db_value('SELECT RELEASE_LOCK(?)', [$lock]);
     }
 }
 

@@ -33,9 +33,12 @@ if (is_post()) {
             $expiresAt = expiry_from_duration(post_int('expiry_amount'), post_str('expiry_unit', 10));
         }
 
+        // Without password sign-in the user signs in with a one-time code and registers a passkey.
+        $passwordOptional = !password_login_allowed() && $password === '';
+
         if (!preg_match('/^[A-Za-z0-9._@-]{3,100}$/', $username)) {
             flash('error', t('invalid_username'));
-        } elseif (!password_is_strong_enough($password)) {
+        } elseif (!$passwordOptional && !password_is_strong_enough($password)) {
             flash('error', t('password_too_short'));
         } elseif (post_int('expiry_amount') > 0 && $expiresAt === null) {
             flash('error', t('invalid_expiry'));
@@ -51,7 +54,7 @@ if (is_post()) {
                     $username,
                     post_str('display_name', 255) ?: $username,
                     post_str('email', 255) ?: null,
-                    hash_password($password),
+                    $passwordOptional ? null : hash_password($password),
                     $role,
                     $expiresAt,
                 ]
@@ -73,6 +76,15 @@ if (is_post()) {
     if ($id > 0) {
         $target = load_target($id);
         $isSelf = (int) $target['id'] === (int) $admin['id'];
+
+        // Never leave password-free sign-in without an administrator who has a passkey.
+        $removesAdminPasskey = in_array($action, ['disable', 'delete', 'reset_mfa'], true)
+            || ($action === 'set_role' && post_str('role') !== 'admin');
+
+        if ($removesAdminPasskey && $target['role'] === 'admin' && would_lock_out_admins($id)) {
+            flash('error', t('last_admin_passkey'));
+            redirect('admin/users.php?id=' . $id);
+        }
 
         switch ($action) {
             case 'disable':
@@ -167,9 +179,17 @@ if (is_post()) {
             case 'reset_mfa':
                 db_exec('UPDATE users SET totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL WHERE id = ?', [$id]);
                 db_exec('DELETE FROM webauthn_credentials WHERE user_id = ?', [$id]);
+                recovery_delete_all($id);
                 user_revoke_sessions($id, $isSelf);
                 audit('mfa_reset', $target['username'], $id);
                 flash('success', t('mfa_reset_done'));
+                break;
+
+            case 'issue_recovery':
+                if ($target['auth_source'] === 'local') {
+                    $_SESSION['issued_recovery'] = ['id' => $id, 'code' => recovery_issue_temporary($id)];
+                    audit('recovery_code_issued', $target['username'], $id);
+                }
                 break;
 
             case 'device_toggle':
@@ -208,6 +228,9 @@ if ($detailId > 0) {
     $allowedMap = user_allowed_map($target);
     $profileSources = user_profile_sources($target);
     $passkeyCount = (int) db_value('SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?', [$detailId]);
+    $recoveryCount = recovery_remaining($detailId);
+    $issued = ($_SESSION['issued_recovery']['id'] ?? 0) === $detailId ? $_SESSION['issued_recovery']['code'] : null;
+    unset($_SESSION['issued_recovery']);
     $isSelf = (int) $target['id'] === (int) $admin['id'];
 
     render_header($target['username']);
@@ -222,7 +245,7 @@ if ($detailId > 0) {
             <h2><?= e(t('account')) ?></h2>
             <dl class="kv">
                 <dt><?= e(t('username')) ?></dt><dd><?= e($target['username']) ?></dd>
-                <dt><?= e(t('account_type')) ?></dt><dd><?= e($target['auth_source'] === 'local' ? t('local_account') : 'Microsoft 365') ?></dd>
+                <dt><?= e(t('account_type')) ?></dt><dd><?= e(auth_source_label($target['auth_source'])) ?></dd>
                 <dt><?= e(t('role')) ?></dt><dd><?= e($target['role'] === 'admin' ? t('role_admin') : t('role_user')) ?></dd>
                 <dt><?= e(t('status')) ?></dt>
                 <dd>
@@ -257,6 +280,9 @@ if ($detailId > 0) {
                 </dd>
                 <dt><?= e(t('mfa')) ?></dt>
                 <dd><?= (int) $target['totp_enabled'] === 1 ? 'TOTP ' : '' ?><?= $passkeyCount > 0 ? e(t('passkeys')) . ' (' . $passkeyCount . ')' : '' ?><?= ((int) $target['totp_enabled'] === 0 && $passkeyCount === 0) ? '–' : '' ?></dd>
+                <?php if ($target['auth_source'] === 'local'): ?>
+                    <dt><?= e(t('recovery_codes')) ?></dt><dd><?= e($recoveryCount > 0 ? t('recovery_remaining', ['n' => $recoveryCount]) : t('recovery_none')) ?></dd>
+                <?php endif; ?>
                 <dt><?= e(t('last_login')) ?></dt><dd><?= e(format_datetime($target['last_login_at'])) ?></dd>
                 <dt><?= e(t('created')) ?></dt><dd><?= e(format_datetime($target['created_at'])) ?></dd>
             </dl>
@@ -285,6 +311,8 @@ if ($detailId > 0) {
                                 <span class="muted small">(<?= e(t('profile_source_default')) ?>)</span>
                             <?php elseif (in_array('entra', $sources, true)): ?>
                                 <span class="muted small">(<?= e(t('profile_source_entra')) ?>)</span>
+                            <?php elseif (in_array('oidc', $sources, true)): ?>
+                                <span class="muted small">(<?= e(t('profile_source_oidc')) ?>)</span>
                             <?php endif; ?>
                         </label>
                     <?php endforeach; ?>
@@ -366,6 +394,21 @@ if ($detailId > 0) {
             <?php endif; ?>
 
             <?php if ($target['auth_source'] === 'local'): ?>
+                <?php if ($issued !== null): ?>
+                    <div class="alert alert-success">
+                        <?= e(t('recovery_issued', ['hours' => RECOVERY_ADMIN_HOURS])) ?>
+                        <pre class="config" id="issued-code"><?= e($issued) ?></pre>
+                        <button type="button" class="btn btn-small" data-copy="#issued-code" data-copied="<?= e(t('copied')) ?>"><?= e(t('copy')) ?></button>
+                    </div>
+                <?php endif; ?>
+                <form method="post" data-confirm="<?= e(t('confirm_issue_recovery')) ?>">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="issue_recovery">
+                    <input type="hidden" name="id" value="<?= (int) $target['id'] ?>">
+                    <button type="submit" class="btn btn-ghost"><?= e(t('issue_recovery')) ?></button>
+                </form>
+                <p class="hint"><?= e(t('issue_recovery_hint', ['url' => url('login_recovery.php')])) ?></p>
+                <?php if (password_login_allowed()): ?>
                 <form method="post" class="form-inline">
                     <?= csrf_field() ?>
                     <input type="hidden" name="action" value="reset_password">
@@ -373,6 +416,7 @@ if ($detailId > 0) {
                     <input type="password" name="password" minlength="12" placeholder="<?= e(t('new_password')) ?>" autocomplete="new-password" required>
                     <button type="submit" class="btn btn-ghost"><?= e(t('reset_password')) ?></button>
                 </form>
+                <?php endif; ?>
                 <form method="post" data-confirm="<?= e(t('confirm_reset_mfa')) ?>">
                     <?= csrf_field() ?>
                     <input type="hidden" name="action" value="reset_mfa">
@@ -494,7 +538,11 @@ render_header(t('nav_users'));
         <label><?= e(t('username')) ?><input type="text" name="username" required maxlength="100"></label>
         <label><?= e(t('name')) ?><input type="text" name="display_name" maxlength="255"></label>
         <label><?= e(t('email')) ?><input type="email" name="email" maxlength="255"></label>
-        <label><?= e(t('password')) ?><input type="password" name="password" required minlength="12" autocomplete="new-password"></label>
+        <?php if (password_login_allowed()): ?>
+            <label><?= e(t('password')) ?><input type="password" name="password" required minlength="12" autocomplete="new-password"></label>
+        <?php else: ?>
+            <p class="hint full"><?= e(t('create_without_password_hint')) ?></p>
+        <?php endif; ?>
         <label><?= e(t('role')) ?>
             <select name="role">
                 <option value="user"><?= e(t('role_user')) ?></option>
@@ -548,7 +596,7 @@ render_header(t('nav_users'));
                     <a href="<?= e(url('admin/users.php?id=' . (int) $row['id'])) ?>"><?= e($row['display_name'] ?: $row['username']) ?></a>
                     <div class="small muted"><?= e($row['username']) ?></div>
                 </td>
-                <td><?= e($row['auth_source'] === 'local' ? t('local_account') : 'M365') ?></td>
+                <td><?= e($row['auth_source'] === 'entra' ? 'M365' : auth_source_label($row['auth_source'])) ?></td>
                 <td><?= e($row['role'] === 'admin' ? t('role_admin') : t('role_user')) ?></td>
                 <td><?= (int) $row['device_count'] ?></td>
                 <td><?= e(time_ago($row['last_handshake'])) ?></td>

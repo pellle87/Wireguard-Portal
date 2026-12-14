@@ -10,12 +10,15 @@ if (is_post()) {
 
     if (post_str('action') === 'sync_now') {
         jobs_run_due(true);
-        $job = db_one("SELECT * FROM jobs WHERE name = 'entra_sync'");
 
-        if ($job !== null && $job['last_status'] === 'ok') {
-            flash('success', t('sync_done') . ' (' . $job['last_message'] . ')');
-        } else {
-            flash('error', t('sync_failed') . ': ' . ($job['last_message'] ?? '-'));
+        foreach (identity_jobs() as $label => $name) {
+            $job = db_one('SELECT * FROM jobs WHERE name = ?', [$name]);
+
+            if ($job !== null && $job['last_status'] === 'ok') {
+                flash('success', $label . ': ' . t('sync_done') . ' (' . $job['last_message'] . ')');
+            } else {
+                flash('error', $label . ': ' . t('sync_failed') . ': ' . ($job['last_message'] ?? '-'));
+            }
         }
     }
 
@@ -24,7 +27,7 @@ if (is_post()) {
 
 $stats = [
     'users' => (int) db_value('SELECT COUNT(*) FROM users'),
-    'entra' => (int) db_value("SELECT COUNT(*) FROM users WHERE auth_source = 'entra'"),
+    'sso' => (int) db_value("SELECT COUNT(*) FROM users WHERE auth_source IN ('entra', 'oidc')"),
     'disabled' => (int) db_value("SELECT COUNT(*) FROM users WHERE status = 'disabled'"),
     'devices' => (int) db_value('SELECT COUNT(*) FROM devices'),
     'online' => (int) db_value('SELECT COUNT(*) FROM devices WHERE last_handshake_at > (NOW() - INTERVAL 3 MINUTE)'),
@@ -34,7 +37,6 @@ $agentSeen = setting('agent_last_seen');
 $agentOnline = $agentSeen !== '' && strtotime($agentSeen) > time() - 120;
 $liveSeen = setting('agent_live_seen');
 $agentLive = $liveSeen !== '' && strtotime($liveSeen) > time() - 120;
-$job = db_one("SELECT * FROM jobs WHERE name = 'entra_sync'");
 
 // All tunnels: connected first, then by most recent handshake.
 $tunnels = db_all(
@@ -67,7 +69,7 @@ render_header(t('nav_admin'));
 
 <div class="stats">
     <div class="stat"><span class="stat-value"><?= $stats['users'] ?></span><span class="stat-label"><?= e(t('nav_users')) ?></span></div>
-    <div class="stat"><span class="stat-value"><?= $stats['entra'] ?></span><span class="stat-label">Microsoft 365</span></div>
+    <div class="stat"><span class="stat-value"><?= $stats['sso'] ?></span><span class="stat-label"><?= e(t('sso_accounts')) ?></span></div>
     <div class="stat"><span class="stat-value"><?= $stats['disabled'] ?></span><span class="stat-label"><?= e(t('disabled')) ?></span></div>
     <div class="stat"><span class="stat-value"><?= $stats['devices'] ?></span><span class="stat-label"><?= e(t('devices')) ?></span></div>
     <div class="stat"><span class="stat-value"><?= $stats['online'] ?></span><span class="stat-label"><?= e(t('online_now')) ?></span></div>
@@ -98,22 +100,26 @@ render_header(t('nav_admin'));
     </section>
 
     <section class="card">
-        <h2><?= e(t('entra_sync')) ?></h2>
-        <?php if (!entra_enabled()): ?>
-            <p class="muted"><?= e(t('entra_not_configured')) ?></p>
+        <h2><?= e(t('identity_sync')) ?></h2>
+        <?php if (identity_jobs() === []): ?>
+            <p class="muted"><?= e(t('identity_not_configured')) ?></p>
         <?php else: ?>
-            <dl class="kv">
-                <dt><?= e(t('last_run')) ?></dt><dd><?= e(time_ago($job['last_run_at'] ?? null)) ?></dd>
-                <dt><?= e(t('status')) ?></dt>
-                <dd>
-                    <?php if ($job !== null): ?>
-                        <span class="badge <?= $job['last_status'] === 'ok' ? 'badge-ok' : 'badge-warn' ?>"><?= e($job['last_status']) ?></span>
-                        <span class="small muted"><?= e($job['last_message']) ?></span>
-                    <?php else: ?>
-                        –
-                    <?php endif; ?>
-                </dd>
-            </dl>
+            <?php foreach (identity_jobs() as $label => $name): ?>
+                <?php $job = db_one('SELECT * FROM jobs WHERE name = ?', [$name]); ?>
+                <h3><?= e($label) ?></h3>
+                <dl class="kv">
+                    <dt><?= e(t('last_run')) ?></dt><dd><?= e(time_ago($job['last_run_at'] ?? null)) ?></dd>
+                    <dt><?= e(t('status')) ?></dt>
+                    <dd>
+                        <?php if ($job !== null): ?>
+                            <span class="badge <?= $job['last_status'] === 'ok' ? 'badge-ok' : 'badge-warn' ?>"><?= e($job['last_status']) ?></span>
+                            <span class="small muted"><?= e($job['last_message']) ?></span>
+                        <?php else: ?>
+                            –
+                        <?php endif; ?>
+                    </dd>
+                </dl>
+            <?php endforeach; ?>
             <form method="post">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="sync_now">

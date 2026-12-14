@@ -335,4 +335,154 @@ check('ip: X-Real-IP fallback', client_ip() === '203.0.113.9');
 unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_REAL_IP']);
 
 echo PHP_EOL . ($failures === 0 ? 'ALL TESTS PASSED' : $failures . ' TEST(S) FAILED') . PHP_EOL;
+// ------------------------------------------------------------ OIDC (Pocket ID and others)
+$issuer = 'https://id.example.test';
+$rsa = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+$rsaDetails = openssl_pkey_get_details($rsa)['rsa'];
+$jwk = ['kty' => 'RSA', 'kid' => 'k1', 'use' => 'sig', 'n' => base64url_encode($rsaDetails['n']), 'e' => base64url_encode($rsaDetails['e'])];
+
+setting_set('oidc_enabled', '1');
+setting_set('oidc_issuer', $issuer);
+setting_set('oidc_client_id', 'wg-portal');
+setting_set('oidc_access_group', 'VPN');
+setting_set('oidc_admin_group', 'vpn-admins');
+// Cached discovery and keys: the test needs no network.
+setting_set('oidc_discovery_cache', (string) json_encode([
+    '_for' => $issuer,
+    '_at' => time(),
+    'issuer' => $issuer,
+    'authorization_endpoint' => $issuer . '/authorize',
+    'token_endpoint' => $issuer . '/api/oidc/token',
+    'jwks_uri' => $issuer . '/.well-known/jwks.json',
+    'userinfo_endpoint' => '',
+    'token_endpoint_auth_methods_supported' => ['client_secret_basic'],
+    'id_token_signing_alg_values_supported' => ['RS256'],
+]));
+setting_set('oidc_jwks_cache', (string) json_encode(['_for' => $issuer, '_at' => time(), 'keys' => [$jwk]]));
+check('oidc: enabled', oidc_enabled());
+
+function make_jwt(array $claims, $key, string $alg = 'RS256', string $kid = 'k1'): string
+{
+    $header = base64url_encode((string) json_encode(['alg' => $alg, 'kid' => $kid, 'typ' => 'JWT']));
+    $payload = base64url_encode((string) json_encode($claims));
+    $signature = '';
+
+    if ($alg === 'RS256') {
+        openssl_sign($header . '.' . $payload, $signature, $key, OPENSSL_ALGO_SHA256);
+    }
+
+    return $header . '.' . $payload . '.' . base64url_encode($signature);
+}
+
+$claims = [
+    'iss' => $issuer,
+    'aud' => 'wg-portal',
+    'sub' => 'pocket-0001',
+    'exp' => time() + 300,
+    'iat' => time(),
+    'nonce' => 'n-123',
+    'preferred_username' => 'anna',
+    'name' => 'Anna Andersson',
+    'email' => 'anna@example.test',
+    'groups' => ['vpn', 'vpn-mgmt'],
+];
+
+$verified = oidc_verify_id_token(make_jwt($claims, $rsa), 'n-123');
+check('oidc: valid id token', $verified['sub'] === 'pocket-0001');
+
+$bad = [
+    'wrong nonce' => [make_jwt($claims, $rsa), 'other'],
+    'wrong audience' => [make_jwt(['aud' => 'someone-else'] + $claims, $rsa), 'n-123'],
+    'wrong issuer' => [make_jwt(['iss' => 'https://evil.test'] + $claims, $rsa), 'n-123'],
+    'expired' => [make_jwt(['exp' => time() - 3600] + $claims, $rsa), 'n-123'],
+    'alg none' => [make_jwt($claims, $rsa, 'none'), 'n-123'],
+    'HS256' => [make_jwt($claims, $rsa, 'HS256'), 'n-123'],
+    'tampered' => [preg_replace('/\.[^.]+\./', '.' . base64url_encode((string) json_encode(['sub' => 'admin'] + $claims)) . '.', make_jwt($claims, $rsa)), 'n-123'],
+    'multiple audiences without azp' => [make_jwt(['aud' => ['wg-portal', 'other']] + $claims, $rsa), 'n-123'],
+];
+
+foreach ($bad as $name => [$jwt, $nonce]) {
+    try {
+        oidc_verify_id_token($jwt, $nonce);
+        check('oidc: rejects ' . $name, false);
+    } catch (RuntimeException $e) {
+        check('oidc: rejects ' . $name, true);
+    }
+}
+
+check('oidc: azp accepted', oidc_verify_id_token(make_jwt(['aud' => ['wg-portal', 'other'], 'azp' => 'wg-portal'] + $claims, $rsa), 'n-123')['sub'] === 'pocket-0001');
+
+db_exec("INSERT INTO profile_oidc_groups (profile_id, group_name) VALUES (?, 'VPN-Mgmt')", [$mgmtProfileId]);
+$anna = oidc_provision_user($verified, 'refresh-1');
+check('oidc: user created', $anna['auth_source'] === 'oidc' && $anna['username'] === 'anna' && $anna['role'] === 'user');
+check('oidc: refresh token stored encrypted', decrypt_secret($anna['oidc_refresh_enc']) === 'refresh-1');
+check('oidc: profile from group (case-insensitive)', in_array($mgmtProfileId, array_map('intval', array_column(user_profiles($anna), 'id')), true));
+
+$adminClaims = ['groups' => ['vpn', 'vpn-admins']] + $verified;
+check('oidc: admin from group', oidc_provision_user($adminClaims, null)['role'] === 'admin');
+check('oidc: refresh token kept when none returned', decrypt_secret((string) db_value('SELECT oidc_refresh_enc FROM users WHERE id = ?', [$anna['id']])) === 'refresh-1');
+
+try {
+    oidc_provision_user(['groups' => ['other']] + $verified, null);
+    check('oidc: not in access group refused', false);
+} catch (DomainException $e) {
+    check('oidc: not in access group refused', true);
+}
+
+$other = oidc_provision_user(['sub' => 'pocket-0002'] + $verified, null);
+check('oidc: username collision falls back to sub', $other['username'] === 'pocket-0002');
+
+$anna = db_one('SELECT * FROM users WHERE id = ?', [$anna['id']]);
+oidc_disable_user($anna, 'rejected by the provider (invalid_grant)');
+check('oidc: disabled by check', db_value('SELECT status FROM users WHERE id = ?', [$anna['id']]) === 'disabled');
+check('oidc: user blocked while disabled', account_block_reason(db_one('SELECT * FROM users WHERE id = ?', [$anna['id']])) !== null);
+check('oidc: enabled again on sign-in', oidc_provision_user($verified, 'refresh-2')['status'] === 'active');
+
+db_exec("UPDATE users SET status = 'disabled', disabled_reason = 'by admin' WHERE id = ?", [$anna['id']]);
+
+try {
+    oidc_provision_user($verified, null);
+    check('oidc: admin-disabled user stays disabled', false);
+} catch (DomainException $e) {
+    check('oidc: admin-disabled user stays disabled', true);
+}
+
+// ------------------------------------------------------------ recovery codes
+$codes = recovery_generate((int) $user['id']);
+check('recovery: ten codes', count($codes) === 10 && count(array_unique($codes)) === 10);
+check('recovery: stored hashed', (int) db_value('SELECT COUNT(*) FROM recovery_codes WHERE code_hash = ?', [$codes[0]]) === 0);
+check('recovery: code works (case/format-insensitive)', recovery_use((int) $user['id'], strtolower(str_replace('-', ' ', $codes[0]))));
+check('recovery: code works only once', !recovery_use((int) $user['id'], $codes[0]));
+check('recovery: other user cannot use it', !recovery_use((int) $anna['id'], $codes[1]));
+check('recovery: nine left', recovery_remaining((int) $user['id']) === 9);
+
+$temporary = recovery_issue_temporary((int) $user['id']);
+check('recovery: own codes unaffected by issued code', recovery_remaining((int) $user['id']) === 9);
+db_exec('UPDATE recovery_codes SET expires_at = NOW() - INTERVAL 1 MINUTE WHERE expires_at IS NOT NULL');
+check('recovery: expired issued code refused', !recovery_use((int) $user['id'], $temporary));
+check('recovery: issued code works', recovery_use((int) $user['id'], recovery_issue_temporary((int) $user['id'])));
+
+recovery_generate((int) $user['id']);
+check('recovery: regenerate replaces own codes', recovery_remaining((int) $user['id']) === 10);
+
+// ------------------------------------------------------------ password-free sign-in
+db_exec("INSERT INTO users (auth_source, username, role) VALUES ('local', 'boss', 'admin')");
+$bossId = (int) db()->lastInsertId();
+setting_set('password_login_disabled', '1');
+check('passwordless: no effect without an admin passkey', password_login_allowed());
+
+db_exec(
+    "INSERT INTO webauthn_credentials (user_id, credential_id, public_key_pem, name) VALUES (?, 'cred-1', 'pem', 'Key')",
+    [$bossId]
+);
+check('passwordless: in effect with an admin passkey', !password_login_allowed());
+check('passwordless: last admin passkey is protected', would_lock_out_admins($bossId));
+check('passwordless: other users unaffected', !would_lock_out_admins((int) $user['id']));
+
+db_exec("UPDATE users SET expires_at = NOW() - INTERVAL 1 HOUR WHERE id = ?", [$bossId]);
+check('passwordless: expired admin does not count', password_login_allowed());
+db_exec('UPDATE users SET expires_at = NULL WHERE id = ?', [$bossId]);
+setting_set('password_login_disabled', '0');
+check('passwordless: setting off', password_login_allowed());
+
 exit($failures === 0 ? 0 : 1);

@@ -1,6 +1,6 @@
 # Wireguard-Portal
 
-Self-service WireGuard VPN portal with Microsoft 365 (Entra ID) sign-in, local accounts, multiple tunnel networks and a per-network firewall.
+Self-service WireGuard VPN portal with Microsoft 365 (Entra ID) and OpenID Connect (Pocket ID, Authentik, Keycloak …) sign-in, local accounts, multiple tunnel networks and a per-network firewall.
 
 Users sign in, and their first VPN connection is created automatically. They can then download the configuration file or scan a QR code with the WireGuard mobile app. Administrators manage tunnel networks, firewall rules and access profiles, and can disable users. Accounts that are disabled or deleted in Microsoft 365 are removed from the portal automatically.
 
@@ -18,6 +18,8 @@ Users sign in, and their first VPN connection is created automatically. They can
   - [Installing the agent](#installing-the-agent-on-a-wireguard-host)
 - [First-time setup](#first-time-setup)
 - [Microsoft 365 / Entra ID](#microsoft-365--entra-id)
+- [OpenID Connect (Pocket ID and others)](#openid-connect-pocket-id-and-others)
+- [Passkeys only, recovery codes](#passkeys-only-recovery-codes)
 - [Networks, firewall and profiles](#networks-firewall-and-profiles)
 - [Updates](#updates)
 - [Security](#security)
@@ -27,7 +29,9 @@ Users sign in, and their first VPN connection is created automatically. They can
 
 - **Sign-in**
   - Microsoft 365 / Entra ID (OpenID Connect with PKCE and a verified ID token signature). Access is limited to one group, for example a group synced from on-prem Active Directory.
+  - Any standard OpenID Connect provider: Pocket ID, Authentik, Keycloak, Authelia, Zitadel and others. Access, admin rights and profiles come from the provider's groups.
   - Local accounts with password, password + TOTP, or passkey (WebAuthn). The portal can also run with local accounts only.
+  - Password sign-in can be turned off entirely (passkeys and SSO only). Recovery codes cover a lost passkey.
 - **Self-service**: the first VPN connection is created at first sign-in. Users can add more devices up to their limit, pick the network when they have more than one, and rename or delete devices. Configurations are available as a `.conf` download or a QR code.
 - **Multiple tunnel networks**: for example *Clients*, *Mobiles* and *Management*. Each network has its own address pool, client routes (split or full tunnel), DNS and NAT setting.
 - **Firewall per network**: ordered allow/block rules (destination, protocol, ports) that can be added, edited and reordered, plus a default action. The agent enforces them with iptables on the WireGuard host.
@@ -341,6 +345,69 @@ The sync runs every 5 minutes by default (configurable down to 1 minute); it is 
 - is no longer a member of the access group.
 
 As a safety measure, the sync stops without removing anyone if the access group suddenly returns zero members.
+
+## OpenID Connect (Pocket ID and others)
+
+Any provider with OIDC discovery works. The examples use [Pocket ID](https://pocket-id.org), a small passkey-only identity provider.
+
+1. In Pocket ID, go to **OIDC Clients → Add OIDC Client**.
+   - **Callback URL**: `https://vpn.example.com/auth/oidc_callback.php`. The exact value is shown under Settings.
+   - Optionally tick **Public client**. The portal then uses PKCE without a client secret.
+   - Optionally limit the client to a user group under **Allowed user groups**.
+2. In the portal, go to **Admin → Settings → OpenID Connect** and enter:
+   - **Issuer URL**: the provider's base URL, e.g. `https://id.example.com`. For Authentik it is `https://auth.example.com/application/o/<slug>/`, and for Keycloak `https://kc.example.com/realms/<realm>`.
+   - **Client ID**, and the **client secret** unless it is a public client.
+   - **Access group** (optional): only members of this group may sign in. Empty means everyone the provider lets through.
+   - **Admin group** (optional): members become portal administrators.
+3. Click **Test the connection**. It fetches the discovery document and the signing keys.
+4. Under **Admin → Access profiles → (profile) → Members**, link profiles to group names, for example `vpn-management`.
+
+**Groups** are read from the `groups` claim of the ID token, or from the userinfo endpoint if the ID token doesn't have it. Request the `groups` scope (the default). Both the claim name and the username claim (`preferred_username` by default) can be changed.
+
+**Keeping accounts in step with the provider:** when the provider issues a refresh token, the portal checks every user every hour (configurable).
+
+- A user whose account was disabled or deleted, or whose sessions were revoked, is disabled, and their tunnels go off. The provider answers such a user with `invalid_grant`.
+- A user who left the access group is disabled the same way.
+- Roles and group-based profiles are updated.
+- Network errors and provider outages never disable anyone.
+- A user disabled by this check is enabled again automatically after signing in successfully. A user disabled by an administrator stays disabled.
+
+Some providers only issue refresh tokens when the `offline_access` scope is requested (Authentik, Keycloak). Add it to **Scopes** if needed. For providers without refresh tokens, **Disable after days without sign-in** turns off accounts that haven't signed in for a set time.
+
+Token validation:
+
+- The ID token signature is verified against the provider's JWKS. RS256/384/512, ES256/384 and EdDSA are supported; `none` and HMAC are refused.
+- Issuer, audience, `azp`, expiry and nonce are checked.
+- PKCE (S256) and `state` protect the code flow.
+- All provider URLs must be HTTPS.
+
+## Passkeys only, recovery codes
+
+**Turning off password sign-in:** under **Admin → Settings → General**, *Turn off password sign-in completely* removes these:
+
+- the password form and the TOTP step
+- the `?local=1` emergency sign-in
+
+What remains is passkeys and SSO (Entra or OIDC). The option can only be turned on while at least one active local administrator has a passkey. The portal also refuses to do the following to the last such administrator: delete their last passkey, disable or demote them, or reset their MFA. If no administrator with a passkey is left anyway (for example, the account expired), password sign-in turns itself back on, so nobody is locked out.
+
+**Recovery codes:** local users create ten one-time codes under **My profile → Recovery codes**. A code replaces a lost passkey or authenticator app once. The user signs in at *Lost your passkey? Use a recovery code* with:
+
+- their username
+- the password, too, while password sign-in is on
+- a code
+
+Right after that they must register a new passkey before they can do anything else. A code can also be typed in at the TOTP step instead of the app's code. Codes are stored as HMAC-SHA256, never in clear text, and attempts count towards the brute-force limits.
+
+**New users without a password:** while password sign-in is off, local users are created without a password. On the user's page, **Create one-time code** gives a code that is valid for 24 hours. The user signs in with it and registers a passkey. The same button helps someone who lost their passkey and has no recovery codes left.
+
+**From the server** (break-glass), on a manual install:
+
+```bash
+php bin/wgportal.php password-login on          # turn password sign-in back on
+php bin/wgportal.php recovery-code <username>   # one-time code, valid 24 hours
+```
+
+In Docker, run the same commands with `docker compose exec wgportal php /var/www/wgportal/bin/wgportal.php …`.
 
 ## Time-limited accounts
 

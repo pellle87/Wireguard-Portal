@@ -15,6 +15,14 @@ if (is_post()) {
         setting_set('default_lang', in_array(post_str('default_lang'), SUPPORTED_LANGS, true) ? post_str('default_lang') : 'sv');
         setting_set('local_login_enabled', isset($_POST['local_login_enabled']) ? '1' : '0');
         setting_set('local_require_mfa', isset($_POST['local_require_mfa']) ? '1' : '0');
+
+        $disablePasswords = isset($_POST['password_login_disabled']);
+
+        if ($disablePasswords && passkey_admin_count() === 0) {
+            $errors[] = t('password_off_needs_passkey');
+        } else {
+            setting_set('password_login_disabled', $disablePasswords ? '1' : '0');
+        }
     }
 
     if ($section === 'wireguard') {
@@ -82,6 +90,64 @@ if (is_post()) {
                 setting_set('entra_client_secret', $secret, true);
             }
         }
+    }
+
+    if ($section === 'oidc') {
+        $issuer = rtrim(post_str('oidc_issuer', 255), '/');
+        $claimPattern = '/^[A-Za-z0-9_:.\/-]{1,100}$/';
+        $groupsClaim = post_str('oidc_groups_claim', 100) ?: 'groups';
+        $usernameClaim = post_str('oidc_username_claim', 100) ?: 'preferred_username';
+        $secret = (string) ($_POST['oidc_client_secret'] ?? '');
+
+        if ($issuer !== '' && (!filter_var($issuer, FILTER_VALIDATE_URL) || !str_starts_with($issuer, 'https://'))) {
+            $errors[] = t('invalid_issuer');
+        }
+
+        if (!preg_match($claimPattern, $groupsClaim) || !preg_match($claimPattern, $usernameClaim)) {
+            $errors[] = t('invalid_claim');
+        }
+
+        if ($errors === []) {
+            setting_set('oidc_enabled', isset($_POST['oidc_enabled']) ? '1' : '0');
+            setting_set('oidc_button_label', post_str('oidc_button_label', 100) ?: 'SSO');
+            setting_set('oidc_issuer', $issuer);
+            setting_set('oidc_client_id', post_str('oidc_client_id', 255));
+            setting_set('oidc_scopes', post_str('oidc_scopes', 255) ?: 'openid profile email groups');
+            setting_set('oidc_groups_claim', $groupsClaim);
+            setting_set('oidc_username_claim', $usernameClaim);
+            setting_set('oidc_access_group', post_str('oidc_access_group', 191));
+            setting_set('oidc_admin_group', post_str('oidc_admin_group', 191));
+            setting_set('oidc_check_minutes', (string) max(5, min(1440, post_int('oidc_check_minutes'))));
+            setting_set('oidc_max_inactive_days', (string) max(0, min(3650, post_int('oidc_max_inactive_days'))));
+
+            if ($secret !== '') {
+                setting_set('oidc_client_secret', $secret, true);
+            }
+
+            if (isset($_POST['oidc_clear_secret'])) {
+                setting_set('oidc_client_secret', '');
+            }
+
+            // New issuer: fetch discovery and keys again.
+            setting_set('oidc_discovery_cache', '');
+            setting_set('oidc_jwks_cache', '');
+        }
+    }
+
+    if ($section === 'oidc_test') {
+        try {
+            $discovery = oidc_discovery(true);
+            $keys = oidc_jwks(true);
+            flash('success', t('oidc_test_ok', [
+                'issuer' => $discovery['issuer'],
+                'keys' => count($keys),
+                'algs' => implode(', ', $discovery['id_token_signing_alg_values_supported']),
+            ]));
+        } catch (Throwable $e) {
+            flash('error', t('oidc_test_failed') . ': ' . $e->getMessage());
+        }
+
+        redirect('admin/settings.php#oidc');
     }
 
     if ($section === 'entra_test') {
@@ -166,6 +232,19 @@ render_header(t('nav_settings'));
         <label class="check"><input type="checkbox" name="local_login_enabled" value="1" <?= setting_bool('local_login_enabled') ? 'checked' : '' ?>> <?= e(t('local_login_enabled')) ?></label>
         <label class="check"><input type="checkbox" name="local_require_mfa" value="1" <?= setting_bool('local_require_mfa') ? 'checked' : '' ?>> <?= e(t('local_require_mfa')) ?></label>
         <p class="hint full"><?= e(t('local_login_hint')) ?></p>
+        <?php $passkeyAdmins = passkey_admin_count(); ?>
+        <label class="check full">
+            <input type="checkbox" name="password_login_disabled" value="1"
+                <?= setting_bool('password_login_disabled') ? 'checked' : '' ?>
+                <?= $passkeyAdmins === 0 && !setting_bool('password_login_disabled') ? 'disabled' : '' ?>>
+            <?= e(t('password_login_disabled')) ?>
+        </label>
+        <p class="hint full">
+            <?= e(t('password_login_disabled_hint', ['n' => $passkeyAdmins])) ?>
+        </p>
+        <?php if (setting_bool('password_login_disabled') && $passkeyAdmins === 0): ?>
+            <div class="alert alert-warning full"><?= e(t('password_off_inactive')) ?></div>
+        <?php endif; ?>
         <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
     </form>
 </section>
@@ -289,6 +368,59 @@ $envProxies = config()['trusted_proxies'] ?? [];
         <input type="hidden" name="section" value="agent_token">
         <button type="submit" class="btn"><?= e(t('generate_token')) ?></button>
     </form>
+</section>
+
+<section class="card" id="oidc">
+    <h2>OpenID Connect (Pocket ID, Authentik, Keycloak …)</h2>
+    <p class="muted"><?= e(t('oidc_intro')) ?></p>
+    <dl class="kv">
+        <dt><?= e(t('redirect_uri')) ?></dt><dd class="mono small"><?= e(oidc_redirect_uri()) ?></dd>
+    </dl>
+    <form method="post" class="form grid-form" autocomplete="off">
+        <?= csrf_field() ?>
+        <input type="hidden" name="section" value="oidc">
+        <label class="check full"><input type="checkbox" name="oidc_enabled" value="1" <?= setting_bool('oidc_enabled') ? 'checked' : '' ?>> <?= e(t('oidc_enabled')) ?></label>
+        <label><?= e(t('button_label')) ?><input type="text" name="oidc_button_label" maxlength="100" value="<?= e(setting('oidc_button_label')) ?>"></label>
+        <label><?= e(t('oidc_issuer')) ?>
+            <input type="text" inputmode="url" name="oidc_issuer" maxlength="255" placeholder="https://id.example.com" value="<?= e(setting('oidc_issuer')) ?>">
+            <span class="hint"><?= e(t('oidc_issuer_hint')) ?></span>
+        </label>
+        <label><?= e(t('oidc_client_id')) ?><input type="text" name="oidc_client_id" maxlength="255" value="<?= e(setting('oidc_client_id')) ?>"></label>
+        <label><?= e(t('client_secret')) ?>
+            <input type="password" name="oidc_client_secret" autocomplete="new-password" data-bwignore data-1p-ignore data-lpignore="true"
+                   placeholder="<?= e(setting('oidc_client_secret') !== '' ? t('secret_keep') : t('oidc_public_client')) ?>">
+            <?php if (setting('oidc_client_secret') !== ''): ?>
+                <span class="check"><input type="checkbox" name="oidc_clear_secret" value="1"> <?= e(t('oidc_clear_secret')) ?></span>
+            <?php endif; ?>
+        </label>
+        <label><?= e(t('oidc_scopes')) ?>
+            <input type="text" name="oidc_scopes" maxlength="255" value="<?= e(setting('oidc_scopes')) ?>">
+            <span class="hint"><?= e(t('oidc_scopes_hint')) ?></span>
+        </label>
+        <label><?= e(t('oidc_groups_claim')) ?><input type="text" name="oidc_groups_claim" maxlength="100" value="<?= e(setting('oidc_groups_claim')) ?>"></label>
+        <label><?= e(t('oidc_username_claim')) ?><input type="text" name="oidc_username_claim" maxlength="100" value="<?= e(setting('oidc_username_claim')) ?>"></label>
+        <label><?= e(t('oidc_access_group')) ?>
+            <input type="text" name="oidc_access_group" maxlength="191" value="<?= e(setting('oidc_access_group')) ?>">
+            <span class="hint"><?= e(t('oidc_access_group_hint')) ?></span>
+        </label>
+        <label><?= e(t('oidc_admin_group')) ?><input type="text" name="oidc_admin_group" maxlength="191" value="<?= e(setting('oidc_admin_group')) ?>"></label>
+        <label><?= e(t('oidc_check_minutes')) ?>
+            <input type="number" name="oidc_check_minutes" min="5" max="1440" value="<?= e(setting('oidc_check_minutes')) ?>">
+            <span class="hint"><?= e(t('oidc_check_hint')) ?></span>
+        </label>
+        <label><?= e(t('oidc_max_inactive_days')) ?>
+            <input type="number" name="oidc_max_inactive_days" min="0" max="3650" value="<?= e(setting('oidc_max_inactive_days')) ?>">
+            <span class="hint"><?= e(t('oidc_max_inactive_hint')) ?></span>
+        </label>
+        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+    </form>
+    <?php if (oidc_issuer() !== ''): ?>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="section" value="oidc_test">
+            <button type="submit" class="btn btn-ghost"><?= e(t('oidc_test')) ?></button>
+        </form>
+    <?php endif; ?>
 </section>
 
 <section class="card" id="entra">

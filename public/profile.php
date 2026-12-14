@@ -5,6 +5,8 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 
 $user = require_login();
 $isLocal = $user['auth_source'] === 'local';
+$passwordAllowed = password_login_allowed();
+$hasPassword = $user['password_hash'] !== null;
 
 if (is_post()) {
     csrf_check();
@@ -31,7 +33,8 @@ if (is_post()) {
 
         if (login_throttled($reauth)) {
             flash('error', t('too_many_attempts'));
-        } elseif (verify_local_password($user['username'], $current) === null) {
+        } elseif ($hasPassword && verify_local_password($user['username'], $current) === null) {
+            // An account without a password (signed in with a passkey) can set one directly.
             record_failed_login($reauth);
             flash('error', t('invalid_credentials'));
         } elseif (!password_is_strong_enough($new)) {
@@ -65,7 +68,12 @@ if (is_post()) {
                 [encrypt_secret($secret), $step, $user['id']]
             );
             unset($_SESSION['totp_pending']);
-            $_SESSION['mfa_setup_required'] = false;
+
+            // Without password sign-in only a new passkey gets the user back in.
+            if (($_SESSION['mfa_setup_required'] ?? false) !== 'passkey') {
+                $_SESSION['mfa_setup_required'] = false;
+            }
+
             audit('totp_enabled', '', (int) $user['id']);
             flash('success', t('totp_enabled_msg'));
         }
@@ -91,7 +99,19 @@ if (is_post()) {
         redirect('profile.php#totp');
     }
 
+    if ($isLocal && $action === 'recovery_generate') {
+        $_SESSION['new_recovery_codes'] = recovery_generate((int) $user['id']);
+        redirect('profile.php#recovery');
+    }
+
     if ($isLocal && $action === 'passkey_delete') {
+        $count = (int) db_value('SELECT COUNT(*) FROM webauthn_credentials WHERE user_id = ?', [$user['id']]);
+
+        if ($count === 1 && $user['role'] === 'admin' && would_lock_out_admins((int) $user['id'])) {
+            flash('error', t('last_admin_passkey'));
+            redirect('profile.php#passkeys');
+        }
+
         $deleted = db_exec('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', [post_int('id'), $user['id']]);
 
         if ($deleted > 0) {
@@ -107,6 +127,9 @@ if (is_post()) {
 
 $passkeys = db_all('SELECT * FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at', [$user['id']]);
 $totpPending = $_SESSION['totp_pending'] ?? null;
+$newRecoveryCodes = $_SESSION['new_recovery_codes'] ?? null;
+unset($_SESSION['new_recovery_codes']);
+$recoveryRemaining = $isLocal ? recovery_remaining((int) $user['id']) : 0;
 $totpQr = $totpPending !== null ? qr_data_uri(totp_uri($totpPending, $user['username'])) : null;
 
 render_header(t('nav_profile'));
@@ -114,7 +137,9 @@ render_header(t('nav_profile'));
 <h1><?= e(t('nav_profile')) ?></h1>
 
 <?php if (!empty($_SESSION['mfa_setup_required'])): ?>
-    <div class="alert alert-warning"><?= e(t('mfa_setup_required')) ?></div>
+    <div class="alert alert-warning">
+        <?= e(t($_SESSION['mfa_setup_required'] === 'passkey' ? 'passkey_setup_required' : 'mfa_setup_required')) ?>
+    </div>
 <?php endif; ?>
 
 <div class="grid-2">
@@ -123,7 +148,7 @@ render_header(t('nav_profile'));
         <dl class="kv">
             <dt><?= e(t('username')) ?></dt><dd><?= e($user['username']) ?></dd>
             <dt><?= e(t('name')) ?></dt><dd><?= e($user['display_name']) ?></dd>
-            <dt><?= e(t('account_type')) ?></dt><dd><?= e($isLocal ? t('local_account') : 'Microsoft 365') ?></dd>
+            <dt><?= e(t('account_type')) ?></dt><dd><?= e(auth_source_label($user['auth_source'])) ?></dd>
             <dt><?= e(t('profiles')) ?></dt><dd><?= e(implode(', ', array_column(user_profiles($user), 'name')) ?: '–') ?></dd>
         </dl>
         <form method="post" class="form-inline">
@@ -150,15 +175,17 @@ render_header(t('nav_profile'));
         </form>
     </section>
 
-    <?php if ($isLocal): ?>
+    <?php if ($isLocal && $passwordAllowed): ?>
         <section class="card">
             <h2><?= e(t('change_password')) ?></h2>
             <form method="post" class="form">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="password">
-                <label><?= e(t('current_password')) ?>
-                    <input type="password" name="current_password" required autocomplete="current-password">
-                </label>
+                <?php if ($hasPassword): ?>
+                    <label><?= e(t('current_password')) ?>
+                        <input type="password" name="current_password" required autocomplete="current-password">
+                    </label>
+                <?php endif; ?>
                 <label><?= e(t('new_password')) ?>
                     <input type="password" name="new_password" required minlength="12" autocomplete="new-password">
                 </label>
@@ -175,7 +202,9 @@ render_header(t('nav_profile'));
     <div class="grid-2">
         <section class="card" id="totp">
             <h2><?= e(t('totp_title')) ?></h2>
-            <?php if ((int) $user['totp_enabled'] === 1): ?>
+            <?php if (!$passwordAllowed): ?>
+                <p class="muted"><?= e(t('totp_unused_without_password')) ?></p>
+            <?php elseif ((int) $user['totp_enabled'] === 1): ?>
                 <p><span class="badge badge-ok"><?= e(t('enabled')) ?></span></p>
                 <form method="post" class="form" data-confirm="<?= e(t('confirm_totp_disable')) ?>">
                     <?= csrf_field() ?>
@@ -241,6 +270,29 @@ render_header(t('nav_profile'));
             <div class="alert alert-error hidden" id="passkey-register-error"></div>
         </section>
     </div>
+
+    <section class="card" id="recovery">
+        <h2><?= e(t('recovery_codes')) ?></h2>
+        <p class="muted"><?= e(t('recovery_codes_intro')) ?></p>
+
+        <?php if ($newRecoveryCodes !== null): ?>
+            <div class="alert alert-success">
+                <?= e(t('recovery_codes_once')) ?>
+                <pre class="config recovery-codes" id="recovery-codes"><?= e(implode("\n", $newRecoveryCodes)) ?></pre>
+                <button type="button" class="btn btn-small" data-copy="#recovery-codes" data-copied="<?= e(t('copied')) ?>"><?= e(t('copy')) ?></button>
+            </div>
+        <?php elseif ($recoveryRemaining > 0): ?>
+            <p><span class="badge <?= $recoveryRemaining > 3 ? 'badge-ok' : 'badge-warn' ?>"><?= e(t('recovery_remaining', ['n' => $recoveryRemaining])) ?></span></p>
+        <?php else: ?>
+            <p><span class="badge badge-warn"><?= e(t('recovery_none')) ?></span></p>
+        <?php endif; ?>
+
+        <form method="post" <?= $recoveryRemaining > 0 ? 'data-confirm="' . e(t('confirm_recovery_regenerate')) . '"' : '' ?>>
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="recovery_generate">
+            <button type="submit" class="btn"><?= e(t($recoveryRemaining > 0 ? 'recovery_regenerate' : 'recovery_generate')) ?></button>
+        </form>
+    </section>
     <script src="<?= e(asset('webauthn.js')) ?>"></script>
 <?php endif; ?>
 <?php

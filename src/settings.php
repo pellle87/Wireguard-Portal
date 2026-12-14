@@ -39,6 +39,23 @@ function settings_defaults(): array
         'entra_admin_group_id' => '',
         'entra_sync_minutes' => '5',
         'entra_button_label' => 'Microsoft 365',
+
+        'password_login_disabled' => '0',
+
+        'oidc_enabled' => '0',
+        'oidc_button_label' => 'Pocket ID',
+        'oidc_issuer' => '',
+        'oidc_client_id' => '',
+        'oidc_client_secret' => '',
+        'oidc_scopes' => 'openid profile email groups',
+        'oidc_groups_claim' => 'groups',
+        'oidc_username_claim' => 'preferred_username',
+        'oidc_access_group' => '',
+        'oidc_admin_group' => '',
+        'oidc_check_minutes' => '60',
+        'oidc_max_inactive_days' => '0',
+        'oidc_discovery_cache' => '',
+        'oidc_jwks_cache' => '',
     ];
 }
 

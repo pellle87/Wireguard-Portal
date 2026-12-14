@@ -533,7 +533,7 @@ function update_apply_tree(string $source, string $target): void
         }
     }
 
-    $managed = ['agent/', 'docker/', 'keys/', 'lang/', 'public/', 'sql/', 'src/'];
+    $managed = ['agent/', 'bin/', 'docker/', 'keys/', 'lang/', 'public/', 'sql/', 'src/'];
 
     foreach (app_files($target) as $relative) {
         if (isset($wantedSet[$relative])) {

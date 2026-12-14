@@ -144,6 +144,35 @@ if (is_post()) {
         profile_redirect($id, 'members');
     }
 
+    if ($action === 'add_oidc_group' && $profile !== null) {
+        $groupName = post_str('group_name', 191);
+
+        if ($groupName === '') {
+            flash('error', t('invalid_group_name'));
+            profile_redirect($id, 'members');
+        }
+
+        db_exec('INSERT IGNORE INTO profile_oidc_groups (profile_id, group_name) VALUES (?, ?)', [$id, $groupName]);
+        audit('profile_group_added', $profile['name'] . ' oidc group=' . $groupName);
+        flash('success', t('oidc_group_added'));
+        profile_redirect($id, 'members');
+    }
+
+    if ($action === 'remove_oidc_group' && $profile !== null) {
+        $groupName = post_str('group_name', 191);
+        db_exec('DELETE FROM profile_oidc_groups WHERE profile_id = ? AND group_name = ?', [$id, $groupName]);
+
+        // Without any linked group nobody holds the profile through the provider any more.
+        if (profile_oidc_groups($id) === []) {
+            db_exec("DELETE FROM user_profiles WHERE profile_id = ? AND source = 'oidc'", [$id]);
+        }
+
+        wg_bump_config_version();
+        audit('profile_group_removed', $profile['name'] . ' oidc group=' . $groupName);
+        flash('success', t('group_removed'));
+        profile_redirect($id, 'members');
+    }
+
     if ($action === 'add_user' && $profile !== null) {
         $username = post_str('username', 255);
         $user = db_one('SELECT * FROM users WHERE username = ? ORDER BY id LIMIT 1', [$username]);
@@ -258,12 +287,52 @@ render_header(t('nav_profiles'));
             <?php else: ?>
                 <?php
                 $groups = profile_groups((int) $editing['id']);
+                $oidcGroups = profile_oidc_groups((int) $editing['id']);
+                $showEntra = entra_enabled() || $groups !== [] || !oidc_enabled();
+                $showOidc = oidc_enabled() || $oidcGroups !== [];
                 $members = profile_members((int) $editing['id']);
                 $memberIds = array_map('intval', array_column($members, 'id'));
                 $candidates = db_all('SELECT id, username, display_name FROM users ORDER BY display_name, username');
                 ?>
                 <div class="grid-2">
                     <div>
+                        <?php if ($showOidc): ?>
+                            <h3><?= e(t('oidc_groups', ['provider' => oidc_label()])) ?></h3>
+                            <?php if ($oidcGroups === []): ?>
+                                <p class="muted small"><?= e(t('no_groups')) ?></p>
+                            <?php else: ?>
+                                <table class="table">
+                                    <tbody>
+                                    <?php foreach ($oidcGroups as $groupName): ?>
+                                        <tr>
+                                            <td class="mono"><?= e($groupName) ?></td>
+                                            <td class="right">
+                                                <form method="post" data-confirm="<?= e(t('confirm_remove_group')) ?>">
+                                                    <?= csrf_field() ?>
+                                                    <input type="hidden" name="action" value="remove_oidc_group">
+                                                    <input type="hidden" name="id" value="<?= (int) $editing['id'] ?>">
+                                                    <input type="hidden" name="group_name" value="<?= e($groupName) ?>">
+                                                    <button type="submit" class="btn btn-small btn-danger"><?= e(t('remove')) ?></button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                    </tbody>
+                                </table>
+                            <?php endif; ?>
+                            <form method="post" class="form-inline">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="add_oidc_group">
+                                <input type="hidden" name="id" value="<?= (int) $editing['id'] ?>">
+                                <label><?= e(t('group_name')) ?>
+                                    <input type="text" name="group_name" maxlength="191" required placeholder="vpn-management">
+                                </label>
+                                <button type="submit" class="btn"><?= e(t('add')) ?></button>
+                            </form>
+                            <p class="hint"><?= e(t('oidc_group_members_hint')) ?></p>
+                        <?php endif; ?>
+
+                        <?php if ($showEntra): ?>
                         <h3><?= e(t('entra_groups')) ?></h3>
                         <?php if ($groups === []): ?>
                             <p class="muted small"><?= e(t('no_groups')) ?></p>
@@ -303,6 +372,7 @@ render_header(t('nav_profiles'));
                             <button type="submit" class="btn"><?= e(t('add')) ?></button>
                         </form>
                         <p class="hint"><?= e(t('entra_group_members_hint')) ?></p>
+                        <?php endif; ?>
                     </div>
 
                     <div>
@@ -394,7 +464,7 @@ render_header(t('nav_profiles'));
                 $names[] = $networkNames[$networkId] ?? ('#' . $networkId);
             }
 
-            $groupCount = count(profile_groups((int) $profile['id']));
+            $groupCount = count(profile_groups((int) $profile['id'])) + count(profile_oidc_groups((int) $profile['id']));
             $userCount = (int) db_value('SELECT COUNT(DISTINCT user_id) FROM user_profiles WHERE profile_id = ?', [$profile['id']]);
             ?>
             <tr>

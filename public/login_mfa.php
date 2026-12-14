@@ -27,9 +27,23 @@ if (is_post()) {
     if (login_throttled($ident)) {
         $error = t('too_many_attempts');
     } else {
-        $secret = decrypt_secret($user['totp_secret_enc']);
-        $lastStep = $user['totp_last_step'] === null ? null : (int) $user['totp_last_step'];
-        $step = $secret !== null ? totp_verify($secret, post_str('code', 10), $lastStep) : null;
+        $input = post_str('code', 20);
+
+        // A recovery code (10 characters) can be used instead of the app.
+        if (strlen(recovery_normalize($input)) === 10) {
+            if (recovery_use((int) $user['id'], $input)) {
+                clear_failed_logins($ident);
+                login_user($user, 'password+recovery');
+                flash('warning', t('recovery_used', ['n' => recovery_remaining((int) $user['id'])]));
+                redirect('profile.php');
+            }
+
+            $step = null;
+        } else {
+            $secret = decrypt_secret($user['totp_secret_enc']);
+            $lastStep = $user['totp_last_step'] === null ? null : (int) $user['totp_last_step'];
+            $step = $secret !== null ? totp_verify($secret, $input, $lastStep) : null;
+        }
 
         if ($step === null) {
             record_failed_login($ident);
@@ -55,8 +69,9 @@ render_header(t('mfa_title'), true);
     <form method="post" class="form">
         <?= csrf_field() ?>
         <label><?= e(t('code')) ?>
-            <input type="text" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" autocomplete="one-time-code" required autofocus>
+            <input type="text" name="code" autocomplete="one-time-code" maxlength="20" required autofocus>
         </label>
+        <p class="hint"><?= e(t('mfa_recovery_hint')) ?></p>
         <button type="submit" class="btn btn-primary btn-block"><?= e(t('verify')) ?></button>
     </form>
     <p><a href="<?= e(url('login.php')) ?>"><?= e(t('back')) ?></a></p>

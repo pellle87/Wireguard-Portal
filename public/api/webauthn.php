@@ -16,17 +16,9 @@ $action = (string) ($input['action'] ?? '');
 try {
     switch ($action) {
         case 'login_options':
-            if (!setting_bool('local_login_enabled')) {
-                json_response(['error' => 'disabled'], 403);
-            }
-
             json_response(webauthn_login_options());
 
         case 'login_verify':
-            if (!setting_bool('local_login_enabled')) {
-                json_response(['error' => 'disabled'], 403);
-            }
-
             if (login_throttled('passkey:' . client_ip())) {
                 json_response(['error' => t('too_many_attempts')], 429);
             }
@@ -39,7 +31,8 @@ try {
                 json_response(['error' => t('passkey_failed')], 400);
             }
 
-            if ($user['auth_source'] !== 'local') {
+            // With local sign-in turned off, passkeys only work for administrators (break-glass).
+            if ($user['auth_source'] !== 'local' || (!setting_bool('local_login_enabled') && $user['role'] !== 'admin')) {
                 json_response(['error' => t('account_disabled')], 403);
             }
 

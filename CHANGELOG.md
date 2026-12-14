@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.15 – 2026-12-14
+
+**OpenID Connect: Pocket ID, Authentik, Keycloak and others**
+
+- Sign in with any standard OIDC provider, using discovery, the code flow with PKCE, state and nonce. Public clients without a secret are supported.
+- The ID token signature is verified against the provider's JWKS (RS256/384/512, ES256/384, EdDSA). Issuer, audience, `azp` and expiry are checked.
+- Access group, admin group and access profiles come from the provider's groups (`groups` claim, or userinfo as a fallback). Access profiles can be linked to OIDC group names.
+- Background check through refresh tokens: users the provider rejects, or who left the access group, are disabled and their tunnels go off. They are enabled again when they sign in successfully. Without refresh tokens, accounts can instead be disabled after a number of days without sign-in.
+- The overview shows the sync status per identity provider.
+
+**Passkeys only**
+
+- New setting that turns off password sign-in completely, including TOTP and `?local=1`, so only passkeys and SSO remain. It can only be enabled while an active administrator has a passkey.
+- The last administrator with a passkey is protected against losing access. If none is left anyway, password sign-in turns itself back on.
+- While passwords are off, local users are created without a password and get a one-time code to register their passkey.
+
+**Recovery codes**
+
+- Ten one-time codes per local user (My profile), stored as HMAC. They replace a lost passkey or authenticator app; afterwards the user must register a new passkey. They can also be used at the TOTP step.
+- Administrators can issue a one-time code that is valid for 24 hours. Resetting MFA also removes the user's codes.
+- New CLI `bin/wgportal.php`: `password-login on|off`, `recovery-code <user>` and `migrate`, for break-glass access from the server.
+
 ## 0.14 – 2026-12-14
 
 **Safer in-app updates (manual installations)**

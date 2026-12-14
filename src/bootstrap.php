@@ -22,6 +22,8 @@ require_once __DIR__ . '/networks.php';
 require_once __DIR__ . '/update.php';
 require_once __DIR__ . '/backup.php';
 require_once __DIR__ . '/entra.php';
+require_once __DIR__ . '/oidc.php';
+require_once __DIR__ . '/recovery.php';
 require_once __DIR__ . '/expiry.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/theme.php';

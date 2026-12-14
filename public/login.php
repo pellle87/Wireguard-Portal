@@ -12,11 +12,24 @@ if (current_user() !== null) {
 }
 
 $localEnabled = setting_bool('local_login_enabled');
-$showLocal = $localEnabled || get_str('local') === '1';
+$passwordAllowed = password_login_allowed();
+$breakGlass = get_str('local') === '1';
+
+// Password form: when local sign-in is on, or for administrators via ?local=1.
+$showPassword = $passwordAllowed && ($localEnabled || $breakGlass);
+
+// Passkeys always work for administrators, and for everyone when local sign-in is on.
+$showPasskey = $localEnabled || $breakGlass || !$passwordAllowed;
+$sso = entra_enabled() || oidc_enabled();
 $error = null;
 
 if (is_post()) {
     csrf_check();
+
+    if (!$passwordAllowed) {
+        http_response_code(403);
+        exit(t('password_login_off'));
+    }
 
     $username = post_str('username', 255);
     $password = (string) ($_POST['password'] ?? '');
@@ -69,17 +82,23 @@ render_header(t('login_title'), true);
         <div class="alert alert-error"><?= e($error) ?></div>
     <?php endif; ?>
 
+    <?php if (oidc_enabled()): ?>
+        <a class="btn btn-primary btn-block" href="<?= e(url('auth/oidc_login.php')) ?>">
+            <?= e(t('login_with', ['provider' => oidc_label()])) ?>
+        </a>
+    <?php endif; ?>
+
     <?php if (entra_enabled()): ?>
         <a class="btn btn-primary btn-block" href="<?= e(url('auth/entra_login.php')) ?>">
             <?= e(t('login_with', ['provider' => setting('entra_button_label')])) ?>
         </a>
     <?php endif; ?>
 
-    <?php if ($showLocal): ?>
-        <?php if (entra_enabled()): ?>
-            <div class="divider"><span><?= e(t('or')) ?></span></div>
-        <?php endif; ?>
+    <?php if ($sso && ($showPassword || $showPasskey)): ?>
+        <div class="divider"><span><?= e(t('or')) ?></span></div>
+    <?php endif; ?>
 
+    <?php if ($showPassword): ?>
         <form method="post" class="form" action="<?= e(url('login.php' . ($localEnabled ? '' : '?local=1'))) ?>">
             <?= csrf_field() ?>
             <label><?= e(t('username')) ?>
@@ -90,17 +109,20 @@ render_header(t('login_title'), true);
             </label>
             <button type="submit" class="btn btn-block"><?= e(t('login')) ?></button>
         </form>
-
-        <?php if ($localEnabled): ?>
-            <button type="button" class="btn btn-ghost btn-block" id="passkey-login"
-                    data-error="<?= e(t('passkey_failed')) ?>" data-unsupported="<?= e(t('passkey_unsupported')) ?>">
-                <?= e(t('login_passkey')) ?>
-            </button>
-            <div class="alert alert-error hidden" id="passkey-error"></div>
-        <?php endif; ?>
     <?php endif; ?>
 
-    <?php if (!entra_enabled() && !$showLocal): ?>
+    <?php if ($showPasskey): ?>
+        <button type="button" class="btn <?= $showPassword ? 'btn-ghost' : '' ?> btn-block" id="passkey-login"
+                data-error="<?= e(t('passkey_failed')) ?>" data-unsupported="<?= e(t('passkey_unsupported')) ?>">
+            <?= e(t('login_passkey')) ?>
+        </button>
+        <div class="alert alert-error hidden" id="passkey-error"></div>
+        <p class="center small">
+            <a href="<?= e(url('login_recovery.php' . ($localEnabled ? '' : '?local=1'))) ?>"><?= e(t('use_recovery_code')) ?></a>
+        </p>
+    <?php endif; ?>
+
+    <?php if (!$sso && !$showPassword && !$showPasskey): ?>
         <p class="muted"><?= e(t('no_login_methods')) ?></p>
     <?php endif; ?>
 </div>
