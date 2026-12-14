@@ -20,6 +20,7 @@ require_once __DIR__ . '/wireguard.php';
 require_once __DIR__ . '/profiles.php';
 require_once __DIR__ . '/networks.php';
 require_once __DIR__ . '/update.php';
+require_once __DIR__ . '/backup.php';
 require_once __DIR__ . '/entra.php';
 require_once __DIR__ . '/expiry.php';
 require_once __DIR__ . '/jobs.php';
@@ -39,6 +40,14 @@ if (PHP_SAPI !== 'cli') {
     if (!defined('WGPORTAL_NO_SESSION')) {
         start_session();
     }
+}
+
+// An update or restore is replacing files right now.
+if (PHP_SAPI !== 'cli' && maintenance_active()) {
+    http_response_code(503);
+    header('Retry-After: 30');
+    header('Content-Type: text/plain; charset=utf-8');
+    exit("WG Portal is being updated. Try again in a minute.\n");
 }
 
 try {

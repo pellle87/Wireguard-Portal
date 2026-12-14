@@ -275,6 +275,30 @@ $before = (int) db_value('SELECT auth_version FROM users WHERE id = ?', [$user['
 user_revoke_sessions((int) $user['id']);
 check('auth: sessions revoked', (int) db_value('SELECT auth_version FROM users WHERE id = ?', [$user['id']]) === $before + 1);
 
+// Database dump and restore (backups before updates).
+$dump = tempnam(sys_get_temp_dir(), 'dump');
+$userCount = (int) db_value('SELECT COUNT(*) FROM users');
+db_exec("UPDATE users SET display_name = ? WHERE id = ?", ["Line one\nline 'two' \\ end", $user['id']]);
+$rows = backup_db_dump($dump);
+check('backup: dump has rows', $rows > 0);
+
+db()->exec('SET FOREIGN_KEY_CHECKS=0');
+db_exec('DELETE FROM devices');
+db_exec('DELETE FROM users WHERE id = ?', [$user['id']]);
+db()->exec('SET FOREIGN_KEY_CHECKS=1');
+db()->exec('CREATE TABLE newer_version_table (id INT)');
+
+$stream = fopen($dump, 'rb');
+backup_db_restore($stream);
+fclose($stream);
+unlink($dump);
+
+check('backup: users restored', (int) db_value('SELECT COUNT(*) FROM users') === $userCount);
+check('backup: multi-line value restored', db_value('SELECT display_name FROM users WHERE id = ?', [$user['id']]) === "Line one\nline 'two' \\ end");
+check('backup: newer tables dropped', !in_array('newer_version_table', db_tables(), true));
+check('backup: migrations intact', (int) db_value('SELECT COUNT(*) FROM migrations') === count(glob(APP_ROOT . '/sql/migrations/*.sql')));
+check('backup: foreign keys back on', (int) db_value('SELECT @@FOREIGN_KEY_CHECKS') === 1);
+
 // Brute-force limits from settings.
 setting_set('login_max_per_account', '3');
 setting_set('login_max_per_ip', '100');

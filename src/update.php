@@ -242,35 +242,114 @@ function update_verify(string $zip, string $edSig, ?string $mlSig): string
 }
 
 /**
- * Directories that must be writable for an in-place update.
+ * Who PHP runs as, who owns the application folder, and which folders of the
+ * installation the web server cannot write to. Files are replaced by writing
+ * a temporary file and renaming it, so only the folders need to be writable.
  */
-function update_writable_problems(): array
+function update_permissions(): array
 {
-    $problems = [];
+    $bad = [];
+    $count = 0;
+    $dirs = [APP_ROOT];
     $iterator = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator(APP_ROOT, FilesystemIterator::SKIP_DOTS),
         RecursiveIteratorIterator::SELF_FIRST
     );
 
-    if (!is_writable(APP_ROOT)) {
-        $problems[] = APP_ROOT;
-    }
-
     foreach ($iterator as $item) {
-        if (str_contains($item->getPathname(), '/.git')) {
-            continue;
-        }
+        $relative = substr($item->getPathname(), strlen(APP_ROOT) + 1);
 
-        if (!is_writable($item->getPathname())) {
-            $problems[] = substr($item->getPathname(), strlen(APP_ROOT) + 1);
-        }
-
-        if (count($problems) >= 10) {
-            break;
+        if ($item->isDir() && !$item->isLink() && !app_local_path($relative . '/')) {
+            $dirs[] = $item->getPathname();
         }
     }
 
-    return $problems;
+    foreach ($dirs as $dir) {
+        $count++;
+
+        if (!is_writable($dir) || !is_executable($dir)) {
+            $bad[] = $dir === APP_ROOT ? '.' : substr($dir, strlen(APP_ROOT) + 1);
+        }
+    }
+
+    $user = (string) get_current_user();
+    $groups = [];
+
+    if (function_exists('posix_geteuid')) {
+        $user = (string) (posix_getpwuid(posix_geteuid())['name'] ?? $user);
+
+        foreach (posix_getgroups() ?: [] as $gid) {
+            $info = posix_getgrgid($gid);
+
+            if ($info) {
+                $groups[] = (string) $info['name'];
+            }
+        }
+    }
+
+    $owner = (string) fileowner(APP_ROOT);
+    $group = (string) filegroup(APP_ROOT);
+
+    if (function_exists('posix_getpwuid')) {
+        $owner = (string) (posix_getpwuid((int) $owner)['name'] ?? $owner);
+        $group = (string) (posix_getgrgid((int) $group)['name'] ?? $group);
+    }
+
+    return [
+        'bad' => $bad,
+        'count' => $count,
+        'user' => $user,
+        'groups' => $groups,
+        'owner' => $owner,
+        'group' => $group,
+        'mode' => substr(sprintf('%o', fileperms(APP_ROOT)), -4),
+        'config_mode' => is_file(APP_ROOT . '/config.php') ? substr(sprintf('%o', fileperms(APP_ROOT . '/config.php')), -4) : null,
+        'config_world_readable' => is_file(APP_ROOT . '/config.php') && (fileperms(APP_ROOT . '/config.php') & 0004) !== 0,
+    ];
+}
+
+/**
+ * Everything that must be in place before an update or a restore.
+ * 'blocking' are problems that stop it, 'warnings' are only shown.
+ */
+function update_preflight(): array
+{
+    $blocking = [];
+    $warnings = [];
+
+    if (!class_exists('ZipArchive')) {
+        $blocking[] = t('preflight_zip');
+    }
+
+    if (backup_dir() === null) {
+        $blocking[] = t('preflight_backup_dir');
+    }
+
+    $permissions = update_permissions();
+
+    if ($permissions['bad'] !== []) {
+        $blocking[] = t('preflight_not_writable', [
+            'count' => count($permissions['bad']),
+            'total' => $permissions['count'],
+            'examples' => implode(', ', array_slice($permissions['bad'], 0, 4)),
+        ]);
+    }
+
+    if ($permissions['config_world_readable']) {
+        $warnings[] = t('preflight_config_readable');
+    }
+
+    $dir = backup_dir();
+
+    if ($dir !== null && backup_dir_in_app($dir)) {
+        $warnings[] = t('preflight_backup_in_app');
+    }
+
+    if (!update_mldsa_supported()) {
+        $warnings[] = t('preflight_mldsa');
+    }
+
+    return ['blocking' => $blocking, 'warnings' => $warnings, 'permissions' => $permissions];
 }
 
 function remove_tree(string $path): void
@@ -285,14 +364,19 @@ function remove_tree(string $path): void
     );
 
     foreach ($iterator as $item) {
-        $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        $item->isDir() && !$item->isLink() ? rmdir($item->getPathname()) : unlink($item->getPathname());
     }
 
     rmdir($path);
 }
 
 /**
- * Downloads, verifies and installs the latest release in place.
+ * Downloads, verifies and installs the latest release in place:
+ *  1. download the package and both signatures, verify them
+ *  2. back up files and database
+ *  3. replace the files (maintenance mode), remove files the release no longer has
+ *  4. run the database migrations
+ * If step 3 or 4 fails, files and database are restored from the backup.
  * Returns a status message. config.php and .env are never touched.
  */
 function update_install(): string
@@ -301,8 +385,10 @@ function update_install(): string
         throw new RuntimeException('Docker installations are updated by pulling a new image.');
     }
 
-    if (!class_exists('ZipArchive')) {
-        throw new RuntimeException('PHP extension zip is required.');
+    $preflight = update_preflight();
+
+    if ($preflight['blocking'] !== []) {
+        throw new RuntimeException(implode(' ', $preflight['blocking']));
     }
 
     $info = update_check(true);
@@ -313,12 +399,6 @@ function update_install(): string
 
     if (empty($info['assets']['zip']) || empty($info['assets']['ed25519'])) {
         throw new RuntimeException('Release is missing the package or its signature.');
-    }
-
-    $problems = update_writable_problems();
-
-    if ($problems !== []) {
-        throw new RuntimeException('Not writable by the web server: ' . implode(', ', $problems));
     }
 
     $work = sys_get_temp_dir() . '/wgportal-update-' . bin2hex(random_bytes(8));
@@ -341,42 +421,36 @@ function update_install(): string
         }
 
         $verification = update_verify($zip, $edSig, $mlSig);
-
-        $archive = new ZipArchive();
-
-        if ($archive->open($zip) !== true) {
-            throw new RuntimeException('Cannot open package.');
-        }
-
-        $root = 'Wireguard-Portal/';
-
-        for ($i = 0; $i < $archive->numFiles; $i++) {
-            $name = (string) $archive->getNameIndex($i);
-
-            if (!str_starts_with($name, $root) || str_contains($name, '..') || str_contains($name, "\0") || str_contains($name, '\\')) {
-                $archive->close();
-                throw new RuntimeException('Unexpected path in package: ' . $name);
-            }
-        }
-
-        $extractDir = $work . '/extract';
-        $archive->extractTo($extractDir);
-        $archive->close();
-
-        $source = $extractDir . '/' . rtrim($root, '/');
+        $source = zip_extract_checked($zip, 'Wireguard-Portal/', $work . '/extract');
         $packageVersion = trim((string) @file_get_contents($source . '/VERSION'));
 
         if ($packageVersion !== $info['version']) {
             throw new RuntimeException('Package version does not match the release.');
         }
 
-        update_copy_tree($source, APP_ROOT);
+        $backup = backup_create('update');
 
-        if (function_exists('opcache_reset')) {
-            opcache_reset();
+        maintenance_on();
+
+        try {
+            update_apply_tree($source, APP_ROOT);
+
+            if (function_exists('opcache_reset')) {
+                opcache_reset();
+            }
+
+            // The new migrations are on disk now; run them while a rollback is still possible.
+            db_migrate();
+        } catch (Throwable $e) {
+            update_rollback($backup, $work);
+
+            throw new RuntimeException($e->getMessage() . ' – ' . t('update_rolled_back', ['backup' => $backup]));
+        } finally {
+            maintenance_off();
         }
 
-        audit('update_installed', APP_VERSION . ' -> ' . $packageVersion . ' (' . $verification . ')');
+        backup_prune();
+        audit('update_installed', APP_VERSION . ' -> ' . $packageVersion . ' (' . $verification . ', backup ' . $backup . ')');
 
         return $packageVersion . ' – ' . $verification;
     } finally {
@@ -384,36 +458,121 @@ function update_install(): string
     }
 }
 
-function update_copy_tree(string $source, string $target): void
+/**
+ * Puts files and database back from the backup taken before a failed update.
+ */
+function update_rollback(string $backup, string $work): void
 {
-    $skip = ['config.php', '.env'];
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::SELF_FIRST
-    );
+    $path = backup_path($backup);
 
-    foreach ($iterator as $item) {
-        $relative = substr($item->getPathname(), strlen($source) + 1);
+    if ($path === null) {
+        return;
+    }
 
-        if (in_array($relative, $skip, true)) {
-            continue;
+    try {
+        $source = zip_extract_checked($path, 'files/', $work . '/rollback');
+        update_apply_tree($source, APP_ROOT);
+
+        $zip = new ZipArchive();
+        $zip->open($path);
+        $stream = $zip->getStream('database.sql');
+
+        if ($stream !== false) {
+            backup_db_restore($stream);
+            fclose($stream);
         }
 
+        $zip->close();
+
+        if (function_exists('opcache_reset')) {
+            opcache_reset();
+        }
+
+        audit('update_rolled_back', $backup);
+    } catch (Throwable $e) {
+        error_log('wgportal: rollback from ' . $backup . ' failed: ' . $e->getMessage());
+    }
+}
+
+/**
+ * Makes $target contain the files of $source:
+ *  - every file is written to a temporary name and renamed (atomic per file)
+ *  - an existing file keeps its permissions; a new file or folder gets the
+ *    permissions of the folder it is created in, so the owner/group setup
+ *    of the installation is kept
+ *  - files that are no longer part of the release are removed from the
+ *    application folders, so an old, removed script can never stay reachable
+ * Local files (config.php, .env, backups) are never touched.
+ */
+function update_apply_tree(string $source, string $target): void
+{
+    $wanted = app_files($source);
+    $wantedSet = array_flip($wanted);
+
+    foreach ($wanted as $relative) {
+        $from = $source . '/' . $relative;
         $destination = $target . '/' . $relative;
 
-        if ($item->isDir()) {
-            if (!is_dir($destination) && !mkdir($destination, 0755, true)) {
-                throw new RuntimeException('Cannot create ' . $relative);
-            }
+        update_make_dirs($target, dirname($relative));
 
-            continue;
+        if (is_file($destination)) {
+            $mode = fileperms($destination) & 0777;
+        } else {
+            $mode = fileperms(dirname($destination)) & 0666;
+
+            if (is_executable($from)) {
+                $mode |= ($mode & 0444) >> 2;
+            }
         }
 
         $temporary = $destination . '.update-tmp';
 
-        if (!copy($item->getPathname(), $temporary) || !rename($temporary, $destination)) {
+        if (!copy($from, $temporary) || !chmod($temporary, $mode) || !rename($temporary, $destination)) {
             @unlink($temporary);
             throw new RuntimeException('Cannot write ' . $relative);
         }
+    }
+
+    $managed = ['agent/', 'docker/', 'keys/', 'lang/', 'public/', 'sql/', 'src/'];
+
+    foreach (app_files($target) as $relative) {
+        if (isset($wantedSet[$relative])) {
+            continue;
+        }
+
+        $inManagedFolder = false;
+
+        foreach ($managed as $folder) {
+            $inManagedFolder = $inManagedFolder || str_starts_with($relative, $folder);
+        }
+
+        if ($inManagedFolder && !@unlink($target . '/' . $relative)) {
+            throw new RuntimeException('Cannot remove ' . $relative);
+        }
+    }
+}
+
+function update_make_dirs(string $root, string $relative): void
+{
+    if ($relative === '.' || $relative === '') {
+        return;
+    }
+
+    $path = $root;
+
+    foreach (explode('/', $relative) as $part) {
+        $parent = $path;
+        $path .= '/' . $part;
+
+        if (is_dir($path)) {
+            continue;
+        }
+
+        if (!mkdir($path)) {
+            throw new RuntimeException('Cannot create ' . $relative);
+        }
+
+        // Same permissions (including setgid) as the parent folder.
+        chmod($path, fileperms($parent) & 07777);
     }
 }

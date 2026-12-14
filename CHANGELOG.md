@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14 – 2026-12-14
+
+**Safer in-app updates (manual installations)**
+
+- A backup of the files and the database is taken before every update. If replacing the files or migrating the database fails, both are restored automatically.
+- New *Backups* section on the Update page:
+  - take a backup, or download, restore or delete one
+  - choose the backup folder
+  - the five latest automatic backups are kept
+  - backups are stored outside the web root when possible, and their names are unguessable
+- Requirement check before updating: the zip extension, a writable backup folder, and folders the web server can't write to. It shows who PHP runs as and the commands that fix the permissions. It warns about a world-readable `config.php`. The Install button is hidden until everything is in place.
+- Files are replaced in maintenance mode (503 for other requests). Existing files keep their permissions, and new files and folders inherit the permissions of their folder, setgid included.
+- Files that are no longer part of the release are removed, so old scripts don't stay reachable.
+- README: recommended permissions are `root:www-data` with `2770`/`660`, and `640` for `config.php`, replacing `chown -R www-data`.
+
 ## 0.13 – 2026-12-14
 
 **Not indexed, low profile**

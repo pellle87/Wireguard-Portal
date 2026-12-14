@@ -2,3 +2,5 @@
 .env
 config.php
 docker-compose*.yml
+/backups
+/maintenance.flag

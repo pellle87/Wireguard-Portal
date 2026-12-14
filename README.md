@@ -264,11 +264,19 @@ nano Wireguard-Portal/config.php      # database, app_key, base_url
 
 Point the virtual host's `DocumentRoot` to `/var/www/Wireguard-Portal/public`. A sub-folder install also works. In that case `.htaccess` files block `src/`, `sql/`, `keys/` and `config.php`, but only if `AllowOverride All` is set.
 
-To use the in-app updater, the web server user needs write access to the application folder:
+Set the file permissions. root owns the files; the web server's group may write them, which the in-app updater needs, and other users on the server get no access at all. `config.php` holds the database password and the app key, so it is readable by the web server only:
 
 ```bash
-chown -R www-data:www-data /var/www/Wireguard-Portal
+chown -R root:www-data /var/www/Wireguard-Portal
+find /var/www/Wireguard-Portal -type d -exec chmod 2770 {} +
+find /var/www/Wireguard-Portal -type f -exec chmod 660 {} +
+chmod 640 /var/www/Wireguard-Portal/config.php
+
+# Backups are kept next to the application, outside the web root
+install -d -o www-data -g www-data -m 750 /var/www/wgportal-backups
 ```
+
+The setgid bit (the `2` in `2770`) makes files the updater creates keep the `www-data` group. If you'd rather the web server can't change its own code at all, use `2750`/`640` instead and update by unpacking a new release by hand. The *Update* page then shows which folders aren't writable.
 
 Then install the agent on the same server (next section). Use `PORTAL_URL` = your `base_url`.
 
@@ -398,7 +406,18 @@ docker compose up -d
 
 Database migrations run automatically on start. In Docker the in-app *Update* page is hidden, because the image is the unit of update.
 
-**Manual installation:** go to **Admin → Update** and click **Install update**. The portal downloads the package and verifies the Ed25519 signature. It also verifies the ML-DSA-65 signature when the server has OpenSSL 3.5 or newer, as Debian 13 does. Only after both checks pass are the files replaced; `config.php` is never touched. The portal checks for new versions every 6 hours, and a dot next to **Update** in the admin menu shows when one is available.
+**Manual installation:** go to **Admin → Update** and click **Install update**. The portal checks for new versions every 6 hours, and a dot next to **Update** in the admin menu shows when one is available. An update runs in these steps:
+
+1. The package is downloaded and its Ed25519 signature verified. The ML-DSA-65 signature is verified too when the server has OpenSSL 3.5 or newer, as Debian 13 does.
+2. A backup of the files and the database is taken.
+3. Other requests get a short *503 – being updated* while the files are replaced. Each file is written to a temporary name and renamed into place. Existing files keep their permissions, and new files and folders get the permissions of the folder they are created in. Files the new release no longer contains are removed, so an old script never stays reachable.
+4. The database migrations run.
+
+If step 3 or 4 fails, files and database are restored from the backup automatically. `config.php`, `.env` and the backup folder are never touched.
+
+The *Update* page also checks the requirements before anything runs: the PHP zip extension, a writable backup folder, and which folders of the installation the web server can't write to. It shows the user and groups PHP runs as, and the commands that fix the permissions. It warns if `config.php` is readable by every user on the server.
+
+**Backups:** the five latest automatic backups (taken before updates and restores) are kept. Manual backups stay until you delete them. Each backup can be downloaded or restored, which puts back both the files and the database of that version. Backups are stored in `wgportal-backups` next to the application folder, or in a folder you choose. If neither is writable, they go in `backups/` inside the application folder, protected by `.htaccess`. Backups contain the database, so their file names include a random part and downloads are for administrators only.
 
 The public signing keys are in [`keys/`](keys/).
 
