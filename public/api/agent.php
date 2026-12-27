@@ -57,7 +57,8 @@ if (!agent_authorized()) {
 }
 
 setting_set('agent_last_seen', date('Y-m-d H:i:s'));
-setting_set('agent_last_ip', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+// Behind a trusted reverse proxy, the agent's own address (X-Forwarded-For).
+setting_set('agent_last_ip', client_ip());
 
 $action = get_str('action', 20);
 header('Content-Type: text/plain; charset=utf-8');

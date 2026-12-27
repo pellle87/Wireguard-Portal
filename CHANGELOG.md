@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20 – 2026-12-27
+
+- Overview: the agent's address is now the real one when the portal sits behind a trusted reverse proxy (*Trusted proxies* in Settings), instead of the proxy's address.
+
 ## 0.19 – 2026-12-27
 
 - Settings: *Save* and *Test the connection* sit side by side (OpenID Connect and Microsoft 365) instead of stacked against each other.
