@@ -435,7 +435,7 @@ The account and its devices are kept, so setting a new time restores access with
 
 ## Networks, firewall and profiles
 
-**One WireGuard server per network:** every network belongs to a WireGuard server (interface), with its own key pair and UDP port. A new network gets a server of its own by default (`wg1` on 51821, `wg2` on 51822 …), but several networks can also share one. Choose the server in the network's form.
+**One WireGuard server per network:** every network belongs to a WireGuard server (interface), with its own key pair and UDP port. A new network gets a server of its own by default. You choose its UDP port, or leave the field empty for the next free one (51821, 51822 …). Several networks can also share one server. Choose the server in the network's form.
 
 - Keys are separate per server, so a configuration for *Clients* can't be used against the *Management* server. Each server can also be blocked or forwarded on its own port in the outer firewall.
 - Port and, for servers not managed by the agent, the public key are set under **Admin → Networks & firewall → WireGuard servers**.

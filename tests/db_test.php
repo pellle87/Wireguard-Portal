@@ -268,6 +268,18 @@ check('servers: legacy key fallback for wg0', wg_interface_pubkey($wg0) === $pub
 $wg1Id = wg_interface_create();
 $wg1 = wg_interface_get($wg1Id);
 check('servers: next name and port', $wg1['name'] === 'wg1' && (int) $wg1['listen_port'] === 51821);
+check('servers: port in use detected', wg_port_taken(51821) && !wg_port_taken(51821, $wg1Id));
+
+try {
+    wg_interface_create(51821);
+    check('servers: duplicate port refused', false);
+} catch (RuntimeException $e) {
+    check('servers: duplicate port refused', true);
+}
+
+$chosenId = wg_interface_create(51900);
+check('servers: chosen port', (int) wg_interface_get($chosenId)['listen_port'] === 51900 && wg_next_free_port() === 51901);
+db_exec('DELETE FROM wg_interfaces WHERE id = ?', [$chosenId]);
 db_exec('UPDATE networks SET interface_id = ? WHERE id = ?', [$wg1Id, $mgmtId]);
 
 $export = wg_interfaces_export();

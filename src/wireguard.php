@@ -86,9 +86,26 @@ function wg_interface_pubkey(?array $interface): string
 }
 
 /**
- * Creates a new interface with the next free name (wgN) and listen port.
+ * The listen port a new interface gets unless another one is chosen.
  */
-function wg_interface_create(): int
+function wg_next_free_port(): int
+{
+    return (int) db_value('SELECT COALESCE(MAX(listen_port), 51819) + 1 FROM wg_interfaces');
+}
+
+function wg_port_taken(int $port, int $exceptInterfaceId = 0): bool
+{
+    return (int) db_value(
+        'SELECT COUNT(*) FROM wg_interfaces WHERE listen_port = ? AND id <> ?',
+        [$port, $exceptInterfaceId]
+    ) > 0;
+}
+
+/**
+ * Creates a new interface with the next free name (wgN) and the given
+ * listen port (null = the next free one).
+ */
+function wg_interface_create(?int $port = null): int
 {
     $names = array_column(wg_interfaces_all(), 'name');
     $number = 0;
@@ -97,9 +114,9 @@ function wg_interface_create(): int
         $number++;
     }
 
-    $port = (int) db_value('SELECT COALESCE(MAX(listen_port), 51819) + 1 FROM wg_interfaces');
+    $port ??= wg_next_free_port();
 
-    if ($port > 65535) {
+    if ($port < 1 || $port > 65535 || wg_port_taken($port)) {
         throw new RuntimeException('No free listen port.');
     }
 

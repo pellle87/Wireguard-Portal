@@ -55,6 +55,21 @@ var WgPortal = (function ($) {
         $(document).on('change', 'select[data-autosubmit]', function () {
             $(this).closest('form').trigger('submit');
         });
+
+        // <x data-show-when="#select" data-show-value="v">: only shown while
+        // the select has that value (e.g. the port field for a new server).
+        function updateConditional() {
+            $('[data-show-when]').each(function () {
+                var $field = $(this);
+                var visible = $($field.data('show-when')).val() === String($field.data('show-value'));
+
+                $field.toggleClass('hidden', !visible);
+                $field.find('input').prop('disabled', !visible);
+            });
+        }
+
+        $(document).on('change', 'select', updateConditional);
+        updateConditional();
     });
 
     return {

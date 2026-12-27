@@ -273,6 +273,8 @@ return [
     'new_network' => 'New network',
     'new_password' => 'New password',
     'new_profile' => 'New profile',
+    'new_server_port' => 'Port of the new server (UDP)',
+    'new_server_port_hint' => 'Empty = the next free port ({port}). Open the port in the firewall and, in Docker, under ports.',
     'newer' => 'Newer',
     'no_backups' => 'No backups yet.',
     'no_blocks' => 'No accounts or IP addresses are blocked.',

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21 – 2026-12-27
+
+- Choosing *New server of its own* for a network shows a port field. Enter the UDP port for the new server, or leave it empty to get the next free one. Ports already in use are refused.
+- The network form now shows the server an existing network runs on, even for networks created before 0.18.
+
 ## 0.20 – 2026-12-27
 
 - Overview: the agent's address is now the real one when the portal sits behind a trusted reverse proxy (*Trusted proxies* in Settings), instead of the proxy's address.

@@ -57,6 +57,17 @@ function network_form_values(int $id): array
         $errors[] = t('invalid_interface');
     }
 
+    // Port of a new server: chosen by the admin, or the next free one.
+    $newPort = null;
+
+    if ($interfaceId === 0 && post_str('new_port', 5) !== '') {
+        $newPort = post_int('new_port');
+
+        if ($newPort < 1 || $newPort > 65535 || wg_port_taken($newPort)) {
+            $errors[] = t('invalid_listen_port');
+        }
+    }
+
     if ($id > 0) {
         $existing = network_get($id);
         $deviceCount = (int) db_value('SELECT COUNT(*) FROM devices WHERE network_id = ?', [$id]);
@@ -80,7 +91,7 @@ function network_form_values(int $id): array
         'interface_id' => $interfaceId,
     ];
 
-    return [$values, $errors];
+    return [$values, $errors, $newPort];
 }
 
 /**
@@ -134,7 +145,7 @@ if (is_post()) {
     $id = post_int('id');
 
     if ($action === 'save') {
-        [$values, $errors] = network_form_values($id);
+        [$values, $errors, $newPort] = network_form_values($id);
 
         if ($errors !== []) {
             flash('error', implode(' ', array_unique($errors)));
@@ -144,7 +155,7 @@ if (is_post()) {
         $previous = $id > 0 ? network_get($id) : null;
 
         if ($values['interface_id'] === 0) {
-            $values['interface_id'] = wg_interface_create();
+            $values['interface_id'] = wg_interface_create($newPort);
         }
 
         $params = array_values($values);
@@ -185,16 +196,12 @@ if (is_post()) {
         $interface = wg_interface_get(post_int('interface_id'));
         $port = post_int('listen_port');
         $manualKey = post_str('public_key_manual', 44);
-        $taken = (int) db_value(
-            'SELECT COUNT(*) FROM wg_interfaces WHERE listen_port = ? AND id <> ?',
-            [$port, $interface['id'] ?? 0]
-        );
 
         if ($interface === null) {
             redirect('admin/networks.php');
         }
 
-        if ($port < 1 || $port > 65535 || $taken > 0) {
+        if ($port < 1 || $port > 65535 || wg_port_taken($port, (int) $interface['id'])) {
             flash('error', t('invalid_listen_port'));
         } elseif ($manualKey !== '' && !wg_valid_key($manualKey)) {
             flash('error', t('invalid_key'));
@@ -357,21 +364,34 @@ render_header(t('nav_networks'));
                 <input type="text" name="allowed_ips" value="<?= e($isFull ? '' : $editing['allowed_ips']) ?>" placeholder="10.0.0.0/8, 192.168.1.0/24">
                 <span class="hint"><?= e(t('allowed_ips_hint')) ?></span>
             </label>
-            <?php $interfaceNetworks = wg_interface_networks(); ?>
+            <?php
+            $interfaceNetworks = wg_interface_networks();
+
+            // An existing network without an interface runs on the primary one.
+            $currentInterfaceId = (int) ($editing['interface_id'] ?? 0);
+
+            if ($currentInterfaceId === 0 && $editing['id']) {
+                $currentInterfaceId = (int) (wg_primary_interface()['id'] ?? 0);
+            }
+            ?>
             <label class="full"><?= e(t('wg_server')) ?>
-                <select name="interface">
+                <select name="interface" id="network-interface">
                     <?php foreach (wg_interfaces_all() as $interface): ?>
                         <?php
                         $names = array_column($interfaceNetworks[(int) $interface['id']] ?? [], 'name');
-                        $current = (int) ($editing['interface_id'] ?? 0) === (int) $interface['id'];
+                        $current = $currentInterfaceId === (int) $interface['id'];
                         ?>
                         <option value="<?= (int) $interface['id'] ?>" <?= $current ? 'selected' : '' ?>>
                             <?= e($interface['name'] . ' – ' . t('port') . ' ' . $interface['listen_port'] . ($names !== [] ? ' (' . implode(', ', $names) . ')' : '')) ?>
                         </option>
                     <?php endforeach; ?>
-                    <option value="new" <?= empty($editing['interface_id']) ? 'selected' : '' ?>><?= e(t('interface_new')) ?></option>
+                    <option value="new" <?= $currentInterfaceId === 0 ? 'selected' : '' ?>><?= e(t('interface_new')) ?></option>
                 </select>
                 <span class="hint"><?= e(t('interface_hint')) ?></span>
+            </label>
+            <label data-show-when="#network-interface" data-show-value="new"><?= e(t('new_server_port')) ?>
+                <input type="number" name="new_port" min="1" max="65535" placeholder="<?= wg_next_free_port() ?>">
+                <span class="hint"><?= e(t('new_server_port_hint', ['port' => wg_next_free_port()])) ?></span>
             </label>
             <label><?= e(t('dns_servers')) ?><input type="text" name="dns" value="<?= e($editing['dns']) ?>" placeholder="10.0.0.10, 10.0.0.11"></label>
             <label><?= e(t('keepalive')) ?><input type="number" name="keepalive" min="0" max="300" value="<?= (int) $editing['keepalive'] ?>"></label>

@@ -273,6 +273,8 @@ return [
     'new_network' => 'Nytt nät',
     'new_password' => 'Nytt lösenord',
     'new_profile' => 'Ny profil',
+    'new_server_port' => 'Port för den nya servern (UDP)',
+    'new_server_port_hint' => 'Tomt = nästa lediga port ({port}). Porten måste öppnas i brandväggen och, i Docker, under ports.',
     'newer' => 'Nyare',
     'no_backups' => 'Inga backuper ännu.',
     'no_blocks' => 'Inga konton eller IP-adresser är blockerade.',
