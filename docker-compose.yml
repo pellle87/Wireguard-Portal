@@ -13,7 +13,7 @@ services:
       - net.ipv4.conf.all.src_valid_mark=1
     ports:
       - "8080:80"           # web UI (put a TLS reverse proxy in front)
-      - "51820:51820/udp"   # WireGuard
+      - "51820-51829:51820-51829/udp"   # WireGuard: one port per server (wg0, wg1 …)
     environment:
       TZ: Europe/Stockholm
       WGPORTAL_DB_HOST: db

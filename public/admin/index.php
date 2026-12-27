@@ -88,14 +88,20 @@ render_header(t('nav_admin'));
             <dd>
                 <span class="badge <?= $agentLive ? 'badge-ok' : 'badge-warn' ?>"><?= e($agentLive ? t('live_on') : t('live_off')) ?></span>
             </dd>
-            <dt><?= e(t('endpoint')) ?></dt><dd class="mono"><?= e(setting('wg_endpoint_host') !== '' ? wg_endpoint() : '–') ?></dd>
-            <dt><?= e(t('networks')) ?></dt>
-            <dd class="mono small">
-                <?php foreach (networks_all() as $network): ?>
-                    <?= e($network['name']) ?>: <?= e($network['cidr']) ?><br>
-                <?php endforeach; ?>
-            </dd>
-            <dt><?= e(t('server_pubkey')) ?></dt><dd class="mono small"><?= e(wg_server_pubkey() ?: '–') ?></dd>
+            <?php $interfaceNetworks = wg_interface_networks(); ?>
+            <?php foreach (wg_interfaces_all() as $interface): ?>
+                <?php if (!isset($interfaceNetworks[(int) $interface['id']])) {
+                    continue;
+                } ?>
+                <dt class="mono"><?= e($interface['name']) ?></dt>
+                <dd class="small">
+                    <span class="mono"><?= e(setting('wg_endpoint_host') !== '' ? wg_endpoint($interface) : ':' . $interface['listen_port']) ?></span>
+                    – <?= e(implode(', ', array_map(fn ($n) => $n['name'] . ' ' . $n['cidr'], $interfaceNetworks[(int) $interface['id']]))) ?>
+                    <br>
+                    <?php $pubkey = wg_interface_pubkey($interface); ?>
+                    <span class="mono muted"><?= e(wg_valid_key($pubkey) ? $pubkey : t('waiting_for_agent')) ?></span>
+                </dd>
+            <?php endforeach; ?>
         </dl>
     </section>
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18 – 2026-12-27
+
+**One WireGuard server per network**
+
+- Every network belongs to a WireGuard server (interface `wg0`, `wg1` …) with its own key pair and UDP port. A new network gets its own server by default; several networks can still share one.
+- The agent creates and keeps the private key of each server on the WireGuard host (`/etc/wireguard/wgN.key`), reports the public keys, and starts and stops interfaces as servers are added or removed. Firewall jumps are added per interface and removed when an interface goes away.
+- New *WireGuard servers* section under Networks & firewall: port per server, a manual public key for servers not managed by the agent, and the endpoint and key of each. Port and manual key have moved there from Settings → WireGuard.
+- Upgrades keep every existing network on `wg0` with the same key and port, so existing client configurations keep working. Moving a network to another server tells you how many devices must download their configuration again.
+- Compatibility: the new agent still works with an older portal (one interface, as before), and an older agent keeps serving `wg0` against a new portal.
+- Docker: the compose example maps UDP 51820–51829.
+
 ## 0.17 – 2026-12-14
 
 - **SSO only:** new setting that turns off passkey sign-in for local accounts. It can only be enabled while an active administrator signs in through OpenID Connect or Microsoft 365. Together with *Turn off password sign-in*, the login page only offers SSO.

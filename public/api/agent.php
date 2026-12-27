@@ -3,13 +3,16 @@ declare(strict_types=1);
 
 /*
  * API used by wg-agent.sh on the WireGuard host (same host or remote).
- *   GET  ?action=interface  -> interface addresses (one per network) and listen port
+ *   GET  ?action=interfaces -> all WireGuard interfaces: name, listen port, addresses
+ *   GET  ?action=interface  -> the primary interface only (agents older than 0.18)
  *   GET  ?action=firewall   -> firewall rules per network
- *   GET  ?action=peers      -> peer list (only [Peer] sections)
+ *   GET  ?action=peers&if=wgN -> peer list of one interface (only [Peer] sections);
+ *                              without "if": the primary interface
  *   GET  ?action=wait&version=N&timeout=S
  *                           -> long polling: answers "version=X" as soon as
  *                              the configuration changes (or after S seconds)
- *   POST ?action=report     -> server public key + "wg show <if> dump"
+ *   POST ?action=report     -> per interface: "interface <name>", its public key
+ *                              and "wg show <if> dump"
  */
 
 define('WGPORTAL_NO_SESSION', true);
@@ -74,6 +77,11 @@ if ($action === 'wait') {
     exit;
 }
 
+if ($action === 'interfaces') {
+    echo wg_interfaces_export();
+    exit;
+}
+
 if ($action === 'interface') {
     echo wg_interface_export();
     exit;
@@ -91,8 +99,20 @@ if ($action === 'peers') {
         error_log('wgportal jobs: ' . $e->getMessage());
     }
 
+    $interfaceName = get_str('if', 15);
+    $interfaceId = null;
+
+    if ($interfaceName !== '') {
+        $interfaceId = (int) db_value('SELECT id FROM wg_interfaces WHERE name = ?', [$interfaceName]);
+
+        if ($interfaceId === 0) {
+            http_response_code(404);
+            exit("unknown interface\n");
+        }
+    }
+
     header('X-Config-Version: ' . (int) setting('agent_config_version'));
-    echo wg_peers_export();
+    echo wg_peers_export($interfaceId);
     exit;
 }
 

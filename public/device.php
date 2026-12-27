@@ -13,7 +13,7 @@ if ($device === null) {
     exit(t('not_found'));
 }
 
-if (!wg_is_ready()) {
+if (!wg_is_ready(network_get((int) $device['network_id']))) {
     flash('warning', t('server_not_ready'));
     redirect('index.php');
 }

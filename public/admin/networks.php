@@ -49,6 +49,14 @@ function network_form_values(int $id): array
         $errors[] = t('invalid_dns');
     }
 
+    // WireGuard server: an existing interface, or "new" for its own server.
+    $interfaceChoice = post_str('interface', 10);
+    $interfaceId = $interfaceChoice === 'new' ? 0 : (int) $interfaceChoice;
+
+    if ($interfaceId > 0 && wg_interface_get($interfaceId) === null) {
+        $errors[] = t('invalid_interface');
+    }
+
     if ($id > 0) {
         $existing = network_get($id);
         $deviceCount = (int) db_value('SELECT COUNT(*) FROM devices WHERE network_id = ?', [$id]);
@@ -69,6 +77,7 @@ function network_form_values(int $id): array
         'keepalive' => max(0, min(300, post_int('keepalive'))),
         'nat' => isset($_POST['nat']) ? 1 : 0,
         'fw_default' => post_str('fw_default') === 'allow' ? 'allow' : 'deny',
+        'interface_id' => $interfaceId,
     ];
 
     return [$values, $errors];
@@ -132,28 +141,74 @@ if (is_post()) {
             redirect('admin/networks.php?edit=' . ($id ?: 'new'));
         }
 
+        $previous = $id > 0 ? network_get($id) : null;
+
+        if ($values['interface_id'] === 0) {
+            $values['interface_id'] = wg_interface_create();
+        }
+
         $params = array_values($values);
 
         if ($id > 0) {
             $params[] = $id;
             db_exec(
                 'UPDATE networks SET name = ?, description = ?, cidr = ?, server_ip = ?, allowed_ips = ?, '
-                . 'dns = ?, keepalive = ?, nat = ?, fw_default = ? WHERE id = ?',
+                . 'dns = ?, keepalive = ?, nat = ?, fw_default = ?, interface_id = ? WHERE id = ?',
                 $params
             );
         } else {
             db_exec(
-                'INSERT INTO networks (name, description, cidr, server_ip, allowed_ips, dns, keepalive, nat, fw_default) '
-                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO networks (name, description, cidr, server_ip, allowed_ips, dns, keepalive, nat, fw_default, interface_id) '
+                . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 $params
             );
             $id = (int) db()->lastInsertId();
+        }
+
+        wg_interfaces_cleanup();
+
+        // Clients of a network that moved to another server need a new configuration.
+        $moved = $previous !== null && (int) ($previous['interface_id'] ?? 0) !== $values['interface_id'];
+        $deviceCount = (int) db_value('SELECT COUNT(*) FROM devices WHERE network_id = ?', [$id]);
+
+        if ($moved && $deviceCount > 0) {
+            flash('warning', t('interface_changed_devices', ['n' => $deviceCount]));
         }
 
         wg_bump_config_version();
         audit('network_saved', $values['name'] . ' ' . $values['cidr'] . ' default=' . $values['fw_default']);
         flash('success', t('saved'));
         redirect('admin/networks.php?edit=' . $id);
+    }
+
+    if ($action === 'save_interface') {
+        $interface = wg_interface_get(post_int('interface_id'));
+        $port = post_int('listen_port');
+        $manualKey = post_str('public_key_manual', 44);
+        $taken = (int) db_value(
+            'SELECT COUNT(*) FROM wg_interfaces WHERE listen_port = ? AND id <> ?',
+            [$port, $interface['id'] ?? 0]
+        );
+
+        if ($interface === null) {
+            redirect('admin/networks.php');
+        }
+
+        if ($port < 1 || $port > 65535 || $taken > 0) {
+            flash('error', t('invalid_listen_port'));
+        } elseif ($manualKey !== '' && !wg_valid_key($manualKey)) {
+            flash('error', t('invalid_key'));
+        } else {
+            db_exec(
+                'UPDATE wg_interfaces SET listen_port = ?, public_key_manual = ? WHERE id = ?',
+                [$port, $manualKey !== '' ? $manualKey : null, $interface['id']]
+            );
+            wg_bump_config_version();
+            audit('wg_interface_saved', $interface['name'] . ' port=' . $port);
+            flash('success', (int) $interface['listen_port'] !== $port ? t('interface_port_changed') : t('saved'));
+        }
+
+        redirect('admin/networks.php#servers');
     }
 
     if ($action === 'delete' && $id > 0) {
@@ -164,6 +219,7 @@ if (is_post()) {
             flash('error', t('network_has_devices', ['n' => $devices]));
         } elseif ($network !== null) {
             db_exec('DELETE FROM networks WHERE id = ?', [$id]);
+            wg_interfaces_cleanup();
             wg_bump_config_version();
             audit('network_deleted', $network['name'] . ' ' . $network['cidr']);
             flash('success', t('deleted'));
@@ -249,6 +305,7 @@ if ($editParam === 'new') {
         'keepalive' => 25,
         'nat' => 1,
         'fw_default' => 'deny',
+        'interface_id' => 0,
     ];
 } elseif ($editParam !== '') {
     $editing = network_get((int) $editParam);
@@ -299,6 +356,22 @@ render_header(t('nav_networks'));
             <label class="full"><?= e(t('allowed_ips')) ?>
                 <input type="text" name="allowed_ips" value="<?= e($isFull ? '' : $editing['allowed_ips']) ?>" placeholder="10.0.0.0/8, 192.168.1.0/24">
                 <span class="hint"><?= e(t('allowed_ips_hint')) ?></span>
+            </label>
+            <?php $interfaceNetworks = wg_interface_networks(); ?>
+            <label class="full"><?= e(t('wg_server')) ?>
+                <select name="interface">
+                    <?php foreach (wg_interfaces_all() as $interface): ?>
+                        <?php
+                        $names = array_column($interfaceNetworks[(int) $interface['id']] ?? [], 'name');
+                        $current = (int) ($editing['interface_id'] ?? 0) === (int) $interface['id'];
+                        ?>
+                        <option value="<?= (int) $interface['id'] ?>" <?= $current ? 'selected' : '' ?>>
+                            <?= e($interface['name'] . ' – ' . t('port') . ' ' . $interface['listen_port'] . ($names !== [] ? ' (' . implode(', ', $names) . ')' : '')) ?>
+                        </option>
+                    <?php endforeach; ?>
+                    <option value="new" <?= empty($editing['interface_id']) ? 'selected' : '' ?>><?= e(t('interface_new')) ?></option>
+                </select>
+                <span class="hint"><?= e(t('interface_hint')) ?></span>
             </label>
             <label><?= e(t('dns_servers')) ?><input type="text" name="dns" value="<?= e($editing['dns']) ?>" placeholder="10.0.0.10, 10.0.0.11"></label>
             <label><?= e(t('keepalive')) ?><input type="number" name="keepalive" min="0" max="300" value="<?= (int) $editing['keepalive'] ?>"></label>
@@ -452,6 +525,7 @@ render_header(t('nav_networks'));
         <tr>
             <th><?= e(t('name')) ?></th>
             <th><?= e(t('network')) ?></th>
+            <th><?= e(t('wg_server')) ?></th>
             <th><?= e(t('tunnel_mode')) ?></th>
             <th><?= e(t('fw_default')) ?></th>
             <th><?= e(t('firewall_rules')) ?></th>
@@ -466,6 +540,7 @@ render_header(t('nav_networks'));
                     <div class="small muted"><?= e($network['description']) ?></div>
                 </td>
                 <td class="mono"><?= e($network['cidr']) ?></td>
+                <td class="mono"><?= e(wg_network_interface($network)['name'] ?? '–') ?></td>
                 <td><?= e(str_contains($network['allowed_ips'], '0.0.0.0/0') ? t('full') : t('split')) ?></td>
                 <td>
                     <span class="badge <?= $network['fw_default'] === 'deny' ? 'badge-ok' : 'badge-warn' ?>">
@@ -479,5 +554,53 @@ render_header(t('nav_networks'));
         </tbody>
     </table>
 </div>
+
+<section class="card" id="servers">
+    <h2><?= e(t('wg_servers')) ?></h2>
+    <p class="muted small"><?= e(t('wg_servers_intro')) ?></p>
+    <?php $interfaceNetworks = wg_interface_networks(); ?>
+    <table class="table">
+        <thead>
+        <tr>
+            <th><?= e(t('interface')) ?></th>
+            <th><?= e(t('networks')) ?></th>
+            <th><?= e(t('endpoint')) ?></th>
+            <th><?= e(t('server_pubkey')) ?></th>
+            <th><?= e(t('listen_port')) ?> / <?= e(t('server_pubkey_manual')) ?></th>
+        </tr>
+        </thead>
+        <tbody>
+        <?php foreach (wg_interfaces_all() as $interface): ?>
+            <?php $pubkey = wg_interface_pubkey($interface); ?>
+            <tr>
+                <td class="mono"><?= e($interface['name']) ?></td>
+                <td class="small"><?= e(implode(', ', array_column($interfaceNetworks[(int) $interface['id']] ?? [], 'name')) ?: '–') ?></td>
+                <td class="mono small"><?= e(setting('wg_endpoint_host') !== '' ? wg_endpoint($interface) : '–') ?></td>
+                <td class="mono small">
+                    <?php if (wg_valid_key($pubkey)): ?>
+                        <?= e($pubkey) ?>
+                    <?php else: ?>
+                        <span class="badge badge-warn"><?= e(t('waiting_for_agent')) ?></span>
+                    <?php endif; ?>
+                </td>
+                <td>
+                    <form method="post" class="form-inline">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="save_interface">
+                        <input type="hidden" name="interface_id" value="<?= (int) $interface['id'] ?>">
+                        <input type="number" name="listen_port" min="1" max="65535" required class="input-port"
+                               value="<?= (int) $interface['listen_port'] ?>" aria-label="<?= e(t('listen_port')) ?>">
+                        <input type="text" name="public_key_manual" maxlength="44" class="mono"
+                               value="<?= e($interface['public_key_manual'] ?? '') ?>"
+                               placeholder="<?= e(t('server_pubkey_manual_placeholder')) ?>" aria-label="<?= e(t('server_pubkey_manual')) ?>">
+                        <button type="submit" class="btn btn-small"><?= e(t('save')) ?></button>
+                    </form>
+                </td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    <p class="hint"><?= e(t('wg_servers_ports_hint')) ?></p>
+</section>
 <?php
 render_footer();

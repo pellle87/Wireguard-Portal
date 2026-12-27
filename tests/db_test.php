@@ -93,6 +93,13 @@ function check_schema(string $scenario): void
     check("$scenario: fk_devices_network", foreign_key_exists('devices', 'fk_devices_network'));
     check("$scenario: fk_profiles_default_network", foreign_key_exists('profiles', 'fk_profiles_default_network'));
     check("$scenario: one network", (int) db_value('SELECT COUNT(*) FROM networks') >= 1);
+    check("$scenario: networks.interface_id", column_exists('networks', 'interface_id'));
+    check("$scenario: fk_networks_interface", foreign_key_exists('networks', 'fk_networks_interface'));
+    check("$scenario: wg0 exists", db_value("SELECT name FROM wg_interfaces ORDER BY id LIMIT 1") === 'wg0');
+    check(
+        "$scenario: networks on wg0",
+        (int) db_value('SELECT COUNT(*) FROM networks WHERE interface_id IS NULL') === 0
+    );
 }
 
 set_exception_handler(function (Throwable $e): void {
@@ -252,6 +259,52 @@ check('device: client config', str_contains($config, 'Endpoint = vpn.example.com
 check('agent: peers exported', substr_count(wg_peers_export(), '[Peer]') === 2);
 check('agent: firewall rule exported', str_contains(wg_firewall_export(), 'RULE 10.68.0.0/24 ACCEPT 10.0.0.0/16 tcp 22,443'));
 check('agent: interface has two addresses', substr_count(wg_interface_export(), 'Address=') === 2);
+
+// ------------------------------------------------------------ one WireGuard server per network
+$wg0 = wg_primary_interface();
+check('servers: one interface, both networks', preg_match('/^IF wg0 51820 \S+ \S+$/m', wg_interfaces_export()) === 1);
+check('servers: legacy key fallback for wg0', wg_interface_pubkey($wg0) === $pub);
+
+$wg1Id = wg_interface_create();
+$wg1 = wg_interface_get($wg1Id);
+check('servers: next name and port', $wg1['name'] === 'wg1' && (int) $wg1['listen_port'] === 51821);
+db_exec('UPDATE networks SET interface_id = ? WHERE id = ?', [$wg1Id, $mgmtId]);
+
+$export = wg_interfaces_export();
+check('servers: two interfaces exported', substr_count($export, "\nIF ") === 2);
+check('servers: management on wg1', str_contains($export, 'IF wg1 51821 10.68.0.1/24'));
+check('servers: peers split per interface', substr_count(wg_peers_export((int) $wg0['id']), '[Peer]') === 1
+    && substr_count(wg_peers_export($wg1Id), '[Peer]') === 1);
+check('servers: legacy peers = primary interface', substr_count(wg_peers_export(), '[Peer]') === 1);
+check('servers: legacy interface export = primary only', substr_count(wg_interface_export(), 'Address=') === 1);
+
+$mgmtNetwork = network_get($mgmtId);
+check('servers: not ready before the agent reports wg1', !wg_is_ready($mgmtNetwork) && !wg_is_ready());
+
+[, $wg1Pub] = wg_generate_keypair();
+wg_process_report("interface wg0\npubkey $pub\ninterface wg1\npubkey $wg1Pub\n");
+check('servers: reported key stored per interface', wg_interface_pubkey(wg_interface_get($wg1Id)) === $wg1Pub);
+check('servers: ready after report', wg_is_ready($mgmtNetwork) && wg_is_ready());
+
+$mgmtConfig = device_client_config(db_one('SELECT * FROM devices WHERE id = ?', [$mgmtDevice]));
+check('servers: client config uses own key and port', str_contains($mgmtConfig, 'PublicKey = ' . $wg1Pub)
+    && str_contains($mgmtConfig, 'Endpoint = vpn.example.com:51821'));
+check('servers: other network unchanged', str_contains(device_client_config($device), 'PublicKey = ' . $pub)
+    && str_contains(device_client_config($device), ':51820'));
+
+// A legacy report (no "interface" line) belongs to the primary interface.
+[, $otherPub] = wg_generate_keypair();
+wg_process_report("pubkey $otherPub\n");
+check('servers: legacy report updates wg0', wg_interface_get((int) $wg0['id'])['public_key'] === $otherPub);
+wg_process_report("interface wg0\npubkey $pub\n");
+
+db_exec('UPDATE wg_interfaces SET public_key_manual = ? WHERE id = ?', [$otherPub, $wg1Id]);
+check('servers: manual key wins', wg_interface_pubkey(wg_interface_get($wg1Id)) === $otherPub);
+
+db_exec('UPDATE networks SET interface_id = ? WHERE id = ?', [$wg0['id'], $mgmtId]);
+wg_interfaces_cleanup();
+check('servers: unused interface removed', wg_interface_get($wg1Id) === null);
+check('servers: primary interface kept', wg_primary_interface()['name'] === 'wg0');
 
 $version = wg_config_version();
 wg_bump_config_version();

@@ -739,3 +739,13 @@ pre.notes {
     align-items: center;
     gap: 0.75rem;
 }
+
+/* WireGuard servers: port next to the manual public key. */
+.input-port {
+    width: 7rem;
+}
+
+#servers input[name=public_key_manual] {
+    flex: 1;
+    min-width: 14rem;
+}

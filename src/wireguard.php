@@ -26,11 +26,113 @@ function wg_valid_key(string $key): bool
     return (bool) preg_match(WG_KEY_REGEX, $key);
 }
 
-function wg_server_pubkey(): string
-{
-    $manual = setting('wg_server_pubkey_manual');
+/*
+ * WireGuard servers (interfaces). Every network belongs to one interface
+ * with its own key pair and listen port; several networks may share one.
+ * The private keys never leave the WireGuard host: the agent creates them
+ * and reports the public keys.
+ */
 
-    return $manual !== '' ? $manual : setting('wg_server_pubkey');
+const WG_INTERFACE_REGEX = '/^wg[0-9]{1,4}$/';
+
+function wg_interfaces_all(): array
+{
+    return db_all('SELECT * FROM wg_interfaces ORDER BY id');
+}
+
+function wg_interface_get(int $id): ?array
+{
+    return db_one('SELECT * FROM wg_interfaces WHERE id = ?', [$id]);
+}
+
+/**
+ * The first interface: used for networks without an interface and by
+ * agents older than 0.18, which only manage one interface.
+ */
+function wg_primary_interface(): ?array
+{
+    return db_one('SELECT * FROM wg_interfaces ORDER BY id LIMIT 1');
+}
+
+function wg_network_interface(array $network): ?array
+{
+    $interface = !empty($network['interface_id']) ? wg_interface_get((int) $network['interface_id']) : null;
+
+    return $interface ?? wg_primary_interface();
+}
+
+/**
+ * The public key clients use for an interface: a manually entered key
+ * (WireGuard server not managed by the agent) or the one the agent reported.
+ */
+function wg_interface_pubkey(?array $interface): string
+{
+    if ($interface !== null && !empty($interface['public_key_manual'])) {
+        return (string) $interface['public_key_manual'];
+    }
+
+    if ($interface !== null && !empty($interface['public_key'])) {
+        return (string) $interface['public_key'];
+    }
+
+    // Key reported by an agent older than 0.18 (one interface only).
+    $primary = wg_primary_interface();
+
+    if ($interface === null || ($primary !== null && (int) $primary['id'] === (int) $interface['id'])) {
+        return setting('wg_server_pubkey_manual') ?: setting('wg_server_pubkey');
+    }
+
+    return '';
+}
+
+/**
+ * Creates a new interface with the next free name (wgN) and listen port.
+ */
+function wg_interface_create(): int
+{
+    $names = array_column(wg_interfaces_all(), 'name');
+    $number = 0;
+
+    while (in_array('wg' . $number, $names, true)) {
+        $number++;
+    }
+
+    $port = (int) db_value('SELECT COALESCE(MAX(listen_port), 51819) + 1 FROM wg_interfaces');
+
+    if ($port > 65535) {
+        throw new RuntimeException('No free listen port.');
+    }
+
+    db_exec('INSERT INTO wg_interfaces (name, listen_port) VALUES (?, ?)', ['wg' . $number, $port]);
+
+    return (int) db()->lastInsertId();
+}
+
+/**
+ * Removes interfaces that no network uses any more. The agent then stops them.
+ */
+function wg_interfaces_cleanup(): void
+{
+    db_exec(
+        'DELETE FROM wg_interfaces WHERE id NOT IN (SELECT interface_id FROM networks WHERE interface_id IS NOT NULL) '
+        . 'AND id <> (SELECT id FROM (SELECT MIN(id) AS id FROM wg_interfaces) AS first)'
+    );
+}
+
+/**
+ * Networks per interface id.
+ */
+function wg_interface_networks(): array
+{
+    $primary = wg_primary_interface();
+    $result = [];
+
+    foreach (networks_all() as $network) {
+        $interfaceId = (int) ($network['interface_id'] ?? 0) ?: (int) ($primary['id'] ?? 0);
+        $result[$interfaceId][] = $network;
+    }
+
+    return $result;
 }
 
 /**
@@ -188,11 +290,13 @@ function device_client_config(array $device): string
     }
 
     $lines[] = '';
+    $interface = wg_network_interface($network);
+
     $lines[] = '[Peer]';
-    $lines[] = 'PublicKey = ' . wg_server_pubkey();
+    $lines[] = 'PublicKey = ' . wg_interface_pubkey($interface);
     $lines[] = 'PresharedKey = ' . $psk;
     $lines[] = 'AllowedIPs = ' . $network['allowed_ips'];
-    $lines[] = 'Endpoint = ' . wg_endpoint();
+    $lines[] = 'Endpoint = ' . wg_endpoint($interface);
 
     if ((int) $network['keepalive'] > 0) {
         $lines[] = 'PersistentKeepalive = ' . (int) $network['keepalive'];
@@ -201,10 +305,11 @@ function device_client_config(array $device): string
     return implode("\n", $lines) . "\n";
 }
 
-function wg_endpoint(): string
+function wg_endpoint(?array $interface = null): string
 {
+    $interface ??= wg_primary_interface();
     $host = setting('wg_endpoint_host');
-    $port = setting('wg_listen_port', '51820');
+    $port = (string) ($interface['listen_port'] ?? setting('wg_listen_port', '51820'));
 
     if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
         $host = '[' . $host . ']';
@@ -213,9 +318,27 @@ function wg_endpoint(): string
     return $host . ':' . $port;
 }
 
-function wg_is_ready(): bool
+/**
+ * Whether client configurations can be built: the endpoint is set and the
+ * server has a public key. Without a network: every server in use.
+ */
+function wg_is_ready(?array $network = null): bool
 {
-    return setting('wg_endpoint_host') !== '' && wg_valid_key(wg_server_pubkey());
+    if (setting('wg_endpoint_host') === '') {
+        return false;
+    }
+
+    if ($network !== null) {
+        return wg_valid_key(wg_interface_pubkey(wg_network_interface($network)));
+    }
+
+    foreach (array_keys(wg_interface_networks()) as $interfaceId) {
+        if (!wg_valid_key(wg_interface_pubkey(wg_interface_get($interfaceId)))) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 function device_filename(array $device): string
@@ -310,11 +433,14 @@ function wg_allowed_by_user(): array
 
 /**
  * Peer list for the agent: enabled devices of active users, in a network
- * that the user's current profile still allows.
+ * that the user's current profile still allows, on one interface
+ * (null = the primary interface, for agents older than 0.18).
  */
-function wg_peers_export(): string
+function wg_peers_export(?int $interfaceId = null): string
 {
     $allowed = wg_allowed_by_user();
+    $interfaceId ??= (int) (wg_primary_interface()['id'] ?? 0);
+    $networkIds = array_map(fn ($n) => (int) $n['id'], wg_interface_networks()[$interfaceId] ?? []);
     $rows = db_all(
         "SELECT d.user_id, d.network_id, d.profile_id, d.public_key, d.psk_enc, d.ip_address FROM devices d "
         . "JOIN users u ON u.id = d.user_id "
@@ -325,6 +451,10 @@ function wg_peers_export(): string
     $lines = ['# wgportal-peers v1'];
 
     foreach ($rows as $row) {
+        if (!in_array((int) $row['network_id'], $networkIds, true)) {
+            continue;
+        }
+
         if (!isset($allowed[(int) $row['user_id']]) || !device_allowed($row, $allowed[(int) $row['user_id']])) {
             continue;
         }
@@ -346,21 +476,54 @@ function wg_peers_export(): string
 }
 
 /**
- * Interface addresses (one per network) and listen port for the agent.
+ * The server address of a network on its interface, e.g. 10.66.0.1/24.
+ */
+function wg_network_address(array $network): ?string
+{
+    $parsed = ipv4_cidr_parse($network['cidr']);
+
+    return $parsed === null ? null : $network['server_ip'] . '/' . $parsed[1];
+}
+
+/**
+ * All interfaces for the agent, one line each:
+ *   IF <name> <listen port> <address> [<address> …]
+ */
+function wg_interfaces_export(): string
+{
+    $networks = wg_interface_networks();
+    $lines = ['# wgportal-interfaces v1'];
+
+    foreach (wg_interfaces_all() as $interface) {
+        $addresses = array_filter(array_map('wg_network_address', $networks[(int) $interface['id']] ?? []));
+
+        if ($addresses === [] || !preg_match(WG_INTERFACE_REGEX, $interface['name'])) {
+            continue;
+        }
+
+        $lines[] = sprintf('IF %s %d %s', $interface['name'], (int) $interface['listen_port'], implode(' ', $addresses));
+    }
+
+    return implode("\n", $lines) . "\n";
+}
+
+/**
+ * The primary interface in the format of agents older than 0.18.
  */
 function wg_interface_export(): string
 {
+    $primary = wg_primary_interface();
     $lines = [];
 
-    foreach (networks_all() as $network) {
-        $parsed = ipv4_cidr_parse($network['cidr']);
+    foreach (wg_interface_networks()[(int) ($primary['id'] ?? 0)] ?? [] as $network) {
+        $address = wg_network_address($network);
 
-        if ($parsed !== null) {
-            $lines[] = 'Address=' . $network['server_ip'] . '/' . $parsed[1];
+        if ($address !== null) {
+            $lines[] = 'Address=' . $address;
         }
     }
 
-    $lines[] = 'ListenPort=' . (int) setting('wg_listen_port', '51820');
+    $lines[] = 'ListenPort=' . (int) ($primary['listen_port'] ?? 51820);
 
     return implode("\n", $lines) . "\n";
 }
@@ -424,12 +587,21 @@ function wg_process_report(string $body): void
 {
     $lines = preg_split('/\r?\n/', trim($body)) ?: [];
 
+    // Agents older than 0.18 report one interface without an "interface" line.
+    $interface = wg_primary_interface();
+
     foreach ($lines as $line) {
+        if (str_starts_with($line, 'interface ')) {
+            $interface = db_one('SELECT * FROM wg_interfaces WHERE name = ?', [trim(substr($line, 10))]);
+            continue;
+        }
+
         if (str_starts_with($line, 'pubkey ')) {
             $key = trim(substr($line, 7));
 
-            if (wg_valid_key($key) && $key !== setting('wg_server_pubkey')) {
-                setting_set('wg_server_pubkey', $key);
+            if ($interface !== null && wg_valid_key($key) && $key !== $interface['public_key']) {
+                db_exec('UPDATE wg_interfaces SET public_key = ? WHERE id = ?', [$key, $interface['id']]);
+                audit('wg_server_key', $interface['name'] . ' ' . $key, null, 'agent');
             }
 
             continue;

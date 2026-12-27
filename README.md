@@ -69,8 +69,9 @@ Users sign in, and their first VPN connection is created automatically. They can
                         └──────────────▲───────────────┘
                                        │ HTTPS poll (token)
                         ┌──────────────┴───────────────┐
- WireGuard clients ───> │ wg-agent.sh → wg0 + iptables │
-     UDP 51820          │ (same container or own host) │
+ WireGuard clients ───> │ wg-agent.sh → wg0, wg1 … +   │
+  UDP 51820, 51821 …    │ iptables (same container or  │
+                        │ own host)                    │
                         └──────────────────────────────┘
 ```
 
@@ -80,10 +81,10 @@ The agent keeps a **long-polling** request open to the portal. The portal answer
 
 Each run, the agent:
 
-1. fetches the interface addresses (one per tunnel network) and the listen port
+1. fetches the WireGuard servers (interfaces `wg0`, `wg1` …), each with its listen port and the addresses of its networks; servers the portal no longer lists are stopped
 2. fetches the firewall rules and loads them atomically into its own chains (`WGPORTAL-FWD`, `WGPORTAL-IN`, `WGPORTAL-NAT`)
-3. fetches the peer list and applies it with `wg syncconf` (existing tunnels are not interrupted)
-4. reports handshakes and traffic back to the portal
+3. fetches the peer list of each server and applies it with `wg syncconf` (existing tunnels are not interrupted)
+4. reports the servers' public keys, handshakes and traffic back to the portal
 
 The agent checks everything it receives strictly before applying it. A compromised portal therefore cannot run commands on the WireGuard host or give a peer more than its own `/32`. The firewall fails closed: the tunnel is never brought up before the rules have been loaded.
 
@@ -113,7 +114,7 @@ The Docker image is published for `linux/amd64` and `linux/arm64` on two registr
 
 The examples below use Docker Hub; replace the image with the GHCR name if you prefer.
 
-Requirements for the WireGuard host: Linux with the WireGuard kernel module (included in all current kernels) and UDP port 51820 open from the internet.
+Requirements for the WireGuard host: Linux with the WireGuard kernel module (included in all current kernels), and the UDP port of every WireGuard server open from the internet (51820 for the first one, 51821, 51822 … for networks with a server of their own).
 
 ### Docker: all-in-one (portal + WireGuard on the same host)
 
@@ -135,7 +136,7 @@ Requirements for the WireGuard host: Linux with the WireGuard kernel module (inc
          - net.ipv4.conf.all.src_valid_mark=1
        ports:
          - "8080:80"           # web UI – put a TLS reverse proxy in front
-         - "51820:51820/udp"   # WireGuard
+         - "51820-51829:51820-51829/udp"   # WireGuard: one port per server (wg0, wg1 …)
        environment:
          TZ: Europe/Stockholm
          WGPORTAL_DB_HOST: db
@@ -304,7 +305,7 @@ WAN_IF=
 EOF
 chmod 600 /etc/wgportal-agent.conf
 
-wg-agent.sh init      # creates the server key and prints the public key
+wg-agent.sh init      # creates the key of the first server (wg0) and prints the public key
 
 curl -L -o /etc/systemd/system/wg-agent.service \
     https://raw.githubusercontent.com/pellle87/Wireguard-Portal/main/agent/wg-agent.service
@@ -313,18 +314,18 @@ systemctl enable --now wg-agent
 journalctl -u wg-agent -f
 ```
 
-The agent reports the server's public key to the portal automatically. The agent only touches its own iptables chains, so your existing firewall rules stay as they are. With `ENABLE_NAT=0`, no NAT is done; in that case, route the tunnel networks to the WireGuard host on your LAN instead.
+The agent creates a key pair for each WireGuard server and reports the public keys to the portal automatically; the private keys never leave the host (`/etc/wireguard/wg0.key`, `wg1.key` …). The agent only touches its own iptables chains, so your existing firewall rules stay as they are. With `ENABLE_NAT=0`, no NAT is done; in that case, route the tunnel networks to the WireGuard host on your LAN instead.
 
 ## First-time setup
 
 1. Open the portal and create the first **local administrator**.
-2. Under **Admin → Settings → WireGuard**, enter the public address (endpoint) and the port.
+2. Under **Admin → Settings → WireGuard**, enter the public address (endpoint). Ports are set per server under **Admin → Networks & firewall → WireGuard servers**.
 3. For a separate WireGuard host, create an agent token under **Admin → Settings → Agent** and put it in `/etc/wgportal-agent.conf`. The all-in-one container already uses `LOCAL_AGENT_TOKEN`.
 4. Under **Admin → Networks & firewall**, adjust the default network or add more networks (e.g. *Clients*, *Mobiles*, *Management*), each with firewall rules.
 5. Under **Admin → Access profiles**, create a profile per network you want to hand out, and add users or Entra groups as members.
 6. Optionally, configure Microsoft 365 (next section).
 
-When **Overview** shows the agent as *Online*, live updates as *Active* and a server public key, users can start downloading configurations.
+When **Overview** shows the agent as *Online*, live updates as *Active* and a public key for every server, users can start downloading configurations.
 
 ## Microsoft 365 / Entra ID
 
@@ -433,6 +434,15 @@ When the time runs out:
 The account and its devices are kept, so setting a new time restores access with the same configurations. Users see the remaining time on their *My devices* page, and the user list shows *Expires in …* and *Expired* badges.
 
 ## Networks, firewall and profiles
+
+**One WireGuard server per network:** every network belongs to a WireGuard server (interface), with its own key pair and UDP port. A new network gets a server of its own by default (`wg1` on 51821, `wg2` on 51822 …), but several networks can also share one. Choose the server in the network's form.
+
+- Keys are separate per server, so a configuration for *Clients* can't be used against the *Management* server. Each server can also be blocked or forwarded on its own port in the outer firewall.
+- Port and, for servers not managed by the agent, the public key are set under **Admin → Networks & firewall → WireGuard servers**.
+- Moving a network to another server, or changing a server's port, changes its clients' configuration. Those devices must download it again; the portal says how many are affected.
+- After an upgrade, all existing networks stay on `wg0` with the same key and port, so nothing changes for existing clients until you move a network.
+- A separate WireGuard host needs agent 0.18 or newer for more than one server (download `wg-agent.sh` again). An older agent keeps serving `wg0` only, and the other servers show *Waiting for the agent*.
+- Open each server's UDP port in the firewall and, in Docker, map a range (`51820-51829:51820-51829/udp`).
 
 **Example layout:**
 

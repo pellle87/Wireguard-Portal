@@ -37,9 +37,7 @@ if (is_post()) {
 
     if ($section === 'wireguard') {
         $host = post_str('wg_endpoint_host', 255);
-        $port = post_int('wg_listen_port');
         $mtu = post_str('wg_mtu', 5);
-        $manualKey = post_str('wg_server_pubkey_manual', 44);
 
         $validHost = filter_var($host, FILTER_VALIDATE_IP)
             || preg_match('/^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/', $host);
@@ -48,23 +46,13 @@ if (is_post()) {
             $errors[] = t('invalid_host');
         }
 
-        if ($port < 1 || $port > 65535) {
-            $errors[] = t('invalid_port');
-        }
-
         if ($mtu !== '' && (!ctype_digit($mtu) || (int) $mtu < 1280 || (int) $mtu > 1500)) {
             $errors[] = t('invalid_mtu');
         }
 
-        if ($manualKey !== '' && !wg_valid_key($manualKey)) {
-            $errors[] = t('invalid_key');
-        }
-
         if ($errors === []) {
             setting_set('wg_endpoint_host', $host);
-            setting_set('wg_listen_port', (string) $port);
             setting_set('wg_mtu', $mtu);
-            setting_set('wg_server_pubkey_manual', $manualKey);
             wg_bump_config_version();
         }
     }
@@ -364,12 +352,11 @@ $envProxies = config()['trusted_proxies'] ?? [];
             <input type="text" name="wg_endpoint_host" maxlength="255" placeholder="vpn.example.com" value="<?= e(setting('wg_endpoint_host')) ?>">
             <span class="hint"><?= e(t('endpoint_host_hint')) ?></span>
         </label>
-        <label><?= e(t('listen_port')) ?><input type="number" name="wg_listen_port" min="1" max="65535" value="<?= e(setting('wg_listen_port')) ?>"></label>
         <label><?= e(t('mtu')) ?><input type="text" name="wg_mtu" placeholder="1420" value="<?= e(setting('wg_mtu')) ?>"></label>
-        <label><?= e(t('server_pubkey_manual')) ?>
-            <input type="text" name="wg_server_pubkey_manual" maxlength="44" value="<?= e(setting('wg_server_pubkey_manual')) ?>">
-            <span class="hint"><?= e(t('server_pubkey_hint')) ?> <?= e(setting('wg_server_pubkey') ?: '–') ?></span>
-        </label>
+        <p class="hint full">
+            <?= e(t('wg_ports_moved')) ?>
+            <a href="<?= e(url('admin/networks.php#servers')) ?>"><?= e(t('wg_servers')) ?></a>
+        </p>
         <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
     </form>
 </section>

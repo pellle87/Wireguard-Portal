@@ -44,7 +44,7 @@ RUN chmod 755 /usr/local/bin/wgportal-entrypoint /usr/local/sbin/wg-agent.sh \
     && rm -f /var/www/wgportal/config.php
 
 VOLUME ["/etc/wireguard", "/var/lib/wgportal-agent"]
-EXPOSE 80 51820/udp
+EXPOSE 80 51820-51829/udp
 
 ENTRYPOINT ["/usr/local/bin/wgportal-entrypoint"]
 CMD ["apache2-foreground"]

@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 #
-# wg-agent.sh – keeps a WireGuard interface and its firewall in sync with
-# WG Portal.
+# wg-agent.sh – keeps the WireGuard interfaces and their firewall in sync
+# with WG Portal.
 #
 # Runs on the WireGuard host (same machine/container as the portal, or a
 # separate Linux server). Every cycle it:
-#   1. fetches interface addresses (one per tunnel network) and listen port
+#   1. fetches the interfaces: one WireGuard server (wg0, wg1, …) per network
+#      or group of networks, each with its own key pair and listen port
 #   2. fetches firewall rules and applies them to its own iptables chains
 #      (WGPORTAL-FWD / WGPORTAL-IN / WGPORTAL-NAT) atomically
-#   3. fetches the peer list and applies it with "wg syncconf"
-#   4. reports handshakes and traffic back to the portal
+#   3. fetches the peer list of each interface and applies it with
+#      "wg syncconf"; interfaces the portal no longer lists are stopped
+#   4. reports public keys, handshakes and traffic back to the portal
+#
+# Private keys are created here (/etc/wireguard/<interface>.key) and never
+# leave this host. Against a portal older than 0.18 the agent manages one
+# interface (WG_IF) as before.
 #
 # Between runs the agent keeps a long-polling request open to the portal
 # ("action=wait"). The portal answers as soon as something changes, so
@@ -21,14 +27,15 @@
 # firewall has been applied once.
 #
 # Usage:
-#   wg-agent.sh init   – create the server key, print the public key
+#   wg-agent.sh init   – create the key of WG_IF, print the public key
 #   wg-agent.sh once   – sync once
 #   wg-agent.sh run    – sync in a loop (used by systemd / Docker)
 #
 # Configuration: /etc/wgportal-agent.conf (or environment variables)
 #   PORTAL_URL=https://vpn.example.com      (URL to the portal's public/ folder)
 #   AGENT_TOKEN=xxxxxxxx
-#   WG_IF=wg0
+#   WG_IF=wg0                                (interface for portals older than 0.18;
+#                                             its key is reused for the first interface)
 #   INTERVAL=30                              (max seconds between runs)
 #   LONG_POLL=1                              (0 = plain polling every INTERVAL)
 #   ENABLE_NAT=1                             (0 = never masquerade, route instead)
@@ -54,11 +61,11 @@ WAN_IF="${WAN_IF:-}"
 CURL_EXTRA="${CURL_EXTRA:-}"
 
 WG_DIR="/etc/wireguard"
-KEY_FILE="$WG_DIR/$WG_IF.key"
 LEGACY_IFACE_FILE="$WG_DIR/$WG_IF.interface.conf"
-CONF_FILE="$WG_DIR/$WG_IF.conf"
 STATE_DIR="/var/lib/wgportal-agent"
 FW_FILE="$STATE_DIR/firewall.txt"
+MANAGED_FILE="$STATE_DIR/interfaces"
+FW_COMMENT="wgportal"
 
 CHAIN_FWD="WGPORTAL-FWD"
 CHAIN_IN="WGPORTAL-IN"
@@ -66,6 +73,7 @@ CHAIN_NAT="WGPORTAL-NAT"
 
 KEY_RE='[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]='
 IPV4_RE='([0-9]{1,3}\.){3}[0-9]{1,3}'
+IF_RE='wg[0-9]{1,4}'
 CIDR_RE="${IPV4_RE}/[0-9]{1,2}"
 PORTS_RE='[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,14}'
 
@@ -95,6 +103,15 @@ portal() {
     curl -fsS --max-time 30 -K "$CURL_CFG" $CURL_EXTRA "$@"
 }
 
+# Like portal(), but writes the body to $1 and prints the HTTP status
+# instead of failing on 4xx/5xx (used to detect older portals).
+portal_status() {
+    local out="$1"
+    shift
+    # shellcheck disable=SC2086
+    curl -sS --max-time 30 -K "$CURL_CFG" $CURL_EXTRA -o "$out" -w '%{http_code}' "$@" 2> /dev/null || true
+}
+
 require_tools() {
     local tool
 
@@ -107,86 +124,223 @@ require_tools() {
 }
 
 interface_is_up() {
-    ip link show dev "$WG_IF" > /dev/null 2>&1
+    ip link show dev "$1" > /dev/null 2>&1
+}
+
+key_file() {
+    echo "$WG_DIR/$1.key"
+}
+
+conf_file() {
+    echo "$WG_DIR/$1.conf"
 }
 
 # ---------------------------------------------------------------- keys
 
+# Creates the private key of an interface if it doesn't exist.
+# $2 = 1 for the first interface: it takes over the key of WG_IF (and of a
+# 0.01 installation), so existing client configurations keep working.
 ensure_key() {
-    if [[ -s "$KEY_FILE" ]]; then
+    local name="$1"
+    local primary="${2:-0}"
+    local file
+    file="$(key_file "$name")"
+
+    if [[ -s "$file" ]]; then
         return 0
     fi
 
-    # Re-use the key from a 0.01 installation if present.
-    if [[ -f "$LEGACY_IFACE_FILE" ]]; then
-        sed -n 's/^PrivateKey = //p' "$LEGACY_IFACE_FILE" | head -n1 > "$KEY_FILE"
+    if [[ "$primary" == "1" ]] && [[ "$name" != "$WG_IF" ]] && [[ -s "$(key_file "$WG_IF")" ]]; then
+        cp "$(key_file "$WG_IF")" "$file"
     fi
 
-    if [[ ! -s "$KEY_FILE" ]]; then
-        wg genkey > "$KEY_FILE"
+    if [[ ! -s "$file" ]] && [[ "$primary" == "1" ]] && [[ -f "$LEGACY_IFACE_FILE" ]]; then
+        sed -n 's/^PrivateKey = //p' "$LEGACY_IFACE_FILE" | head -n1 > "$file"
     fi
 
-    chmod 600 "$KEY_FILE"
-    log "server public key: $(wg pubkey < "$KEY_FILE")"
+    if [[ ! -s "$file" ]]; then
+        wg genkey > "$file"
+    fi
+
+    chmod 600 "$file"
+    log "$name public key: $(wg pubkey < "$file")"
 }
 
 cmd_init() {
     require_tools
-    ensure_key
-    wg pubkey < "$KEY_FILE"
+    ensure_key "$WG_IF" 1
+    wg pubkey < "$(key_file "$WG_IF")"
 }
 
-# ---------------------------------------------------------------- interface
+# ---------------------------------------------------------------- interfaces
 
-ADDRESSES=()
-LISTEN_PORT=""
+INTERFACES=()           # interface names in portal order
+declare -A IF_PORT=()   # name -> listen port
+declare -A IF_ADDRS=()  # name -> space-separated addresses
+LEGACY_PORTAL=0         # 1 = portal older than 0.18 (one interface)
 
-fetch_interface() {
+# Strict validation of "IF <name> <port> <cidr> [<cidr> …]" lines.
+fetch_interfaces() {
     local info
     local line
+    local status
+    local name
+    local port
+    local rest
+    local address
+    local tmp
+    tmp="$(mktemp)"
+
+    INTERFACES=()
+    IF_PORT=()
+    IF_ADDRS=()
+
+    status="$(portal_status "$tmp" "$PORTAL_URL/api/agent.php?action=interfaces")"
+
+    if [[ "$status" == "400" ]]; then
+        rm -f "$tmp"
+        fetch_legacy_interface
+        return $?
+    fi
+
+    if [[ "$status" != "200" ]]; then
+        rm -f "$tmp"
+        return 1
+    fi
+
+    LEGACY_PORTAL=0
+    info="$(cat "$tmp")"
+    rm -f "$tmp"
+
+    if [[ "$(head -n1 <<< "$info")" != "# wgportal-interfaces v1" ]]; then
+        log "unexpected interface list rejected"
+        return 1
+    fi
+
+    while IFS= read -r line; do
+        [[ -z "$line" ]] || [[ "$line" == "# wgportal-interfaces v1" ]] && continue
+
+        if [[ ! "$line" =~ ^IF\ (${IF_RE})\ ([0-9]{1,5})((\ ${CIDR_RE})+)$ ]]; then
+            log "unexpected interface line rejected: $line"
+            return 1
+        fi
+
+        name="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+        rest="${line#IF "$name" "$port" }"
+
+        if [[ "$port" -lt 1 ]] || [[ "$port" -gt 65535 ]]; then
+            log "invalid listen port for $name"
+            return 1
+        fi
+
+        INTERFACES+=("$name")
+        IF_PORT["$name"]="$port"
+        IF_ADDRS["$name"]=""
+
+        for address in $rest; do
+            IF_ADDRS["$name"]="${IF_ADDRS[$name]} $address"
+        done
+
+        IF_ADDRS["$name"]="${IF_ADDRS[$name]# }"
+    done <<< "$info"
+
+    if [[ ${#INTERFACES[@]} -eq 0 ]]; then
+        log "portal returned no interfaces"
+        return 1
+    fi
+}
+
+# Portal older than 0.18: one interface (WG_IF) with all networks.
+fetch_legacy_interface() {
+    local info
+    local line
+    local addresses=""
+    local port=""
 
     info="$(portal "$PORTAL_URL/api/agent.php?action=interface")" || return 1
-    ADDRESSES=()
-    LISTEN_PORT=""
 
     while IFS= read -r line; do
         if [[ "$line" =~ ^Address=(${CIDR_RE})$ ]]; then
-            ADDRESSES+=("${BASH_REMATCH[1]}")
+            addresses="$addresses ${BASH_REMATCH[1]}"
         elif [[ "$line" =~ ^ListenPort=([0-9]{1,5})$ ]]; then
-            LISTEN_PORT="${BASH_REMATCH[1]}"
+            port="${BASH_REMATCH[1]}"
         elif [[ -n "$line" ]]; then
             log "unexpected interface line rejected: $line"
             return 1
         fi
     done <<< "$info"
 
-    if [[ ${#ADDRESSES[@]} -eq 0 ]] || [[ -z "$LISTEN_PORT" ]]; then
+    if [[ -z "$addresses" ]] || [[ -z "$port" ]]; then
         log "portal returned no networks or listen port"
         return 1
     fi
+
+    LEGACY_PORTAL=1
+    INTERFACES=("$WG_IF")
+    IF_PORT["$WG_IF"]="$port"
+    IF_ADDRS["$WG_IF"]="${addresses# }"
 }
 
 # Adds/removes addresses on a running interface to match the portal.
 sync_addresses() {
+    local name="$1"
     local current
     local address
-    local wanted=" ${ADDRESSES[*]} "
+    local wanted=" ${IF_ADDRS[$name]} "
 
-    current="$(ip -4 -o address show dev "$WG_IF" | awk '{print $4}')"
+    current="$(ip -4 -o address show dev "$name" | awk '{print $4}')"
 
-    for address in "${ADDRESSES[@]}"; do
+    for address in ${IF_ADDRS[$name]}; do
         if ! grep -qxF "$address" <<< "$current"; then
-            ip address add "$address" dev "$WG_IF"
-            log "added address $address"
+            ip address add "$address" dev "$name"
+            log "$name: added address $address"
         fi
     done
 
     while IFS= read -r address; do
         if [[ -n "$address" ]] && [[ "$wanted" != *" $address "* ]]; then
-            ip address del "$address" dev "$WG_IF"
-            log "removed address $address"
+            ip address del "$address" dev "$name"
+            log "$name: removed address $address"
         fi
     done <<< "$current"
+}
+
+managed_interfaces() {
+    if [[ -f "$MANAGED_FILE" ]]; then
+        grep -E "^${IF_RE}$" "$MANAGED_FILE" || true
+    fi
+}
+
+# Stops interfaces this agent started earlier that the portal no longer lists.
+# The key file stays, so the same server key is used if it comes back.
+stop_removed_interfaces() {
+    local name
+    local wanted=" ${INTERFACES[*]} "
+
+    for name in $(managed_interfaces); do
+        if [[ "$wanted" != *" $name "* ]]; then
+            if interface_is_up "$name"; then
+                wg-quick down "$name" || true
+            fi
+
+            rm -f "$(conf_file "$name")"
+            log "interface $name stopped (no longer in the portal)"
+        fi
+    done
+
+    printf '%s\n' "${INTERFACES[@]}" > "$MANAGED_FILE"
+}
+
+stop_all_interfaces() {
+    local name
+
+    for name in $(managed_interfaces) "${INTERFACES[@]}"; do
+        if interface_is_up "$name"; then
+            log "firewall missing – stopping $name"
+            wg-quick down "$name" || true
+        fi
+    done
 }
 
 # ---------------------------------------------------------------- firewall
@@ -325,6 +479,28 @@ ensure_jump() {
     fi
 }
 
+# Removes our jumps for interfaces that are no longer in use (only rules
+# carrying our comment are touched).
+remove_stale_jumps() {
+    local chain
+    local rule
+    local name
+    local wanted=" ${INTERFACES[*]} "
+
+    for chain in FORWARD INPUT; do
+        while IFS= read -r rule; do
+            if [[ "$rule" =~ -[io]\ (${IF_RE})\  ]]; then
+                name="${BASH_REMATCH[1]}"
+
+                if [[ "$wanted" != *" $name "* ]]; then
+                    # shellcheck disable=SC2086
+                    iptables -D ${rule#-A } && log "removed firewall jump for $name"
+                fi
+            fi
+        done < <(iptables -S "$chain" | grep -F -- "--comment $FW_COMMENT" || true)
+    done
+}
+
 firewall_chains_exist() {
     iptables -n -L "$CHAIN_FWD" > /dev/null 2>&1 && iptables -n -L "$CHAIN_IN" > /dev/null 2>&1
 }
@@ -370,10 +546,16 @@ apply_firewall() {
 
     sysctl -q -w net.ipv4.ip_forward=1 2> /dev/null || true
 
-    # Our chains sit first in FORWARD/INPUT for traffic from the tunnel.
-    ensure_jump filter FORWARD -i "$WG_IF" -j "$CHAIN_FWD"
-    ensure_jump filter INPUT -i "$WG_IF" -j "$CHAIN_IN"
-    ensure_jump filter FORWARD -o "$WG_IF" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    # Our chains sit first in FORWARD/INPUT for traffic from each tunnel.
+    local name
+
+    for name in "${INTERFACES[@]}"; do
+        ensure_jump filter FORWARD -i "$name" -m comment --comment "$FW_COMMENT" -j "$CHAIN_FWD"
+        ensure_jump filter INPUT -i "$name" -m comment --comment "$FW_COMMENT" -j "$CHAIN_IN"
+        ensure_jump filter FORWARD -o "$name" -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment "$FW_COMMENT" -j ACCEPT
+    done
+
+    remove_stale_jumps
 
     if [[ -n "$wan" ]]; then
         ensure_jump nat POSTROUTING -o "$wan" -j "$CHAIN_NAT"
@@ -412,20 +594,28 @@ validate_peers() {
 }
 
 apply_peers() {
+    local name="$1"
     local tmp
     local conf_tmp
+    local conf
     local address
+    local url="$PORTAL_URL/api/agent.php?action=peers"
     tmp="$(mktemp)"
+    conf="$(conf_file "$name")"
 
-    if ! portal "$PORTAL_URL/api/agent.php?action=peers" -o "$tmp"; then
+    if [[ "$LEGACY_PORTAL" != "1" ]]; then
+        url="$url&if=$name"
+    fi
+
+    if ! portal "$url" -o "$tmp"; then
         rm -f "$tmp"
-        log "could not fetch peers"
+        log "$name: could not fetch peers"
         return 1
     fi
 
     if ! validate_peers "$tmp"; then
         rm -f "$tmp"
-        log "peer list failed validation – not applied"
+        log "$name: peer list failed validation – not applied"
         return 1
     fi
 
@@ -433,10 +623,10 @@ apply_peers() {
 
     {
         echo "[Interface]"
-        echo "PrivateKey = $(cat "$KEY_FILE")"
-        echo "ListenPort = $LISTEN_PORT"
+        echo "PrivateKey = $(cat "$(key_file "$name")")"
+        echo "ListenPort = ${IF_PORT[$name]}"
 
-        for address in "${ADDRESSES[@]}"; do
+        for address in ${IF_ADDRS[$name]}; do
             echo "Address = $address"
         done
 
@@ -446,34 +636,47 @@ apply_peers() {
 
     rm -f "$tmp"
 
-    if interface_is_up && [[ -f "$CONF_FILE" ]] && cmp -s "$conf_tmp" "$CONF_FILE"; then
+    if interface_is_up "$name" && [[ -f "$conf" ]] && cmp -s "$conf_tmp" "$conf"; then
         rm -f "$conf_tmp"
         return 0
     fi
 
     chmod 600 "$conf_tmp"
-    mv "$conf_tmp" "$CONF_FILE"
+    mv "$conf_tmp" "$conf"
 
-    if interface_is_up; then
-        wg syncconf "$WG_IF" <(wg-quick strip "$WG_IF")
-        sync_addresses
-        log "configuration updated ($(grep -c '^\[Peer\]' "$CONF_FILE" || true) peers)"
+    # A new listen port needs a restart; everything else is applied live.
+    if interface_is_up "$name" && [[ "$(wg show "$name" listen-port)" == "${IF_PORT[$name]}" ]]; then
+        wg syncconf "$name" <(wg-quick strip "$name")
+        sync_addresses "$name"
+        log "$name: configuration updated ($(grep -c '^\[Peer\]' "$conf" || true) peers)"
     else
-        wg-quick up "$WG_IF"
-        log "interface $WG_IF started"
+        if interface_is_up "$name"; then
+            wg-quick down "$name" || true
+        fi
+
+        wg-quick up "$name"
+        log "interface $name started on port ${IF_PORT[$name]}"
     fi
 }
 
 # ---------------------------------------------------------------- report
 
 report() {
-    if ! interface_is_up; then
-        return 0
-    fi
+    local name
 
     {
-        echo "pubkey $(wg show "$WG_IF" public-key)"
-        wg show "$WG_IF" dump | tail -n +2
+        for name in "${INTERFACES[@]}"; do
+            if ! interface_is_up "$name"; then
+                continue
+            fi
+
+            if [[ "$LEGACY_PORTAL" != "1" ]]; then
+                echo "interface $name"
+            fi
+
+            echo "pubkey $(wg show "$name" public-key)"
+            wg show "$name" dump | tail -n +2
+        done
     } | portal -X POST --data-binary @- -H 'Content-Type: text/plain' \
         "$PORTAL_URL/api/agent.php?action=report" > /dev/null || log "report failed"
 }
@@ -481,28 +684,43 @@ report() {
 # ---------------------------------------------------------------- main
 
 cmd_once() {
-    require_tools
-    ensure_key
+    local name
+    local first=1
 
-    if ! fetch_interface; then
+    require_tools
+
+    if ! fetch_interfaces; then
         log "could not fetch interface settings"
         report
         return 1
     fi
 
-    if ! apply_firewall; then
-        # Fail closed: never start the tunnel without our firewall chains.
-        if ! firewall_chains_exist && interface_is_up; then
-            log "firewall missing – stopping $WG_IF"
-            wg-quick down "$WG_IF" || true
-        fi
+    for name in "${INTERFACES[@]}"; do
+        ensure_key "$name" "$first"
+        first=0
+    done
 
+    if ! apply_firewall; then
+        # Fail closed: never run a tunnel without our firewall chains.
         if ! firewall_chains_exist; then
+            stop_all_interfaces
             return 1
         fi
     fi
 
-    apply_peers || true
+    stop_removed_interfaces
+
+    # The interface of a pre-0.18 agent, if the portal now calls it differently.
+    if [[ "$LEGACY_PORTAL" != "1" ]] && [[ " ${INTERFACES[*]} " != *" $WG_IF "* ]] && interface_is_up "$WG_IF" \
+        && [[ -f "$(conf_file "$WG_IF")" ]] && grep -q "^ListenPort" "$(conf_file "$WG_IF")"; then
+        wg-quick down "$WG_IF" || true
+        log "old interface $WG_IF stopped"
+    fi
+
+    for name in "${INTERFACES[@]}"; do
+        apply_peers "$name" || true
+    done
+
     report
 }
 
@@ -531,7 +749,7 @@ cmd_run() {
     local elapsed
 
     require_tools
-    log "starting (interface $WG_IF, interval ${INTERVAL}s, long polling $([[ "$LONG_POLL" == "1" ]] && echo on || echo off))"
+    log "starting (interval ${INTERVAL}s, long polling $([[ "$LONG_POLL" == "1" ]] && echo on || echo off))"
 
     while true; do
         if [[ "$LONG_POLL" == "1" ]]; then
