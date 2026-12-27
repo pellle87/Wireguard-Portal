@@ -749,3 +749,11 @@ pre.notes {
     flex: 1;
     min-width: 14rem;
 }
+
+/* Buttons side by side, e.g. Save and Test the connection. */
+.button-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: center;
+}

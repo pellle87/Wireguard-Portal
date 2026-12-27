@@ -425,13 +425,18 @@ $envProxies = config()['trusted_proxies'] ?? [];
             <input type="number" name="oidc_max_inactive_days" min="0" max="3650" value="<?= e(setting('oidc_max_inactive_days')) ?>">
             <span class="hint"><?= e(t('oidc_max_inactive_hint')) ?></span>
         </label>
-        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+        <div class="full button-row">
+            <button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button>
+            <?php if (oidc_issuer() !== ''): ?>
+                <!-- Belongs to the separate test form below (form attribute). -->
+                <button type="submit" class="btn btn-ghost" form="oidc-test-form"><?= e(t('oidc_test')) ?></button>
+            <?php endif; ?>
+        </div>
     </form>
     <?php if (oidc_issuer() !== ''): ?>
-        <form method="post">
+        <form method="post" id="oidc-test-form">
             <?= csrf_field() ?>
             <input type="hidden" name="section" value="oidc_test">
-            <button type="submit" class="btn btn-ghost"><?= e(t('oidc_test')) ?></button>
         </form>
     <?php endif; ?>
 </section>
@@ -459,13 +464,17 @@ $envProxies = config()['trusted_proxies'] ?? [];
         <label><?= e(t('admin_group')) ?><input type="text" name="entra_admin_group_id" maxlength="36" value="<?= e(setting('entra_admin_group_id')) ?>"></label>
         <label><?= e(t('sync_minutes')) ?><input type="number" name="entra_sync_minutes" min="1" max="1440" value="<?= e(setting('entra_sync_minutes')) ?>"></label>
         <label><?= e(t('button_label')) ?><input type="text" name="entra_button_label" maxlength="100" value="<?= e(setting('entra_button_label')) ?>"></label>
-        <div class="full"><button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button></div>
+        <div class="full button-row">
+            <button type="submit" class="btn btn-primary"><?= e(t('save')) ?></button>
+            <?php if (entra_enabled()): ?>
+                <button type="submit" class="btn btn-ghost" form="entra-test-form"><?= e(t('entra_test')) ?></button>
+            <?php endif; ?>
+        </div>
     </form>
     <?php if (entra_enabled()): ?>
-        <form method="post">
+        <form method="post" id="entra-test-form">
             <?= csrf_field() ?>
             <input type="hidden" name="section" value="entra_test">
-            <button type="submit" class="btn btn-ghost"><?= e(t('entra_test')) ?></button>
         </form>
     <?php endif; ?>
 </section>

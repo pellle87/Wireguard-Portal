@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19 – 2026-12-27
+
+- Settings: *Save* and *Test the connection* sit side by side (OpenID Connect and Microsoft 365) instead of stacked against each other.
+
 ## 0.18 – 2026-12-27
 
 **One WireGuard server per network**
