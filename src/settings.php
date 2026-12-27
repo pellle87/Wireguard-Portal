@@ -57,6 +57,7 @@ function settings_defaults(): array
         'oidc_max_inactive_days' => '0',
         'oidc_discovery_cache' => '',
         'oidc_jwks_cache' => '',
+        'oidc_seen_groups' => '',
     ];
 }
 

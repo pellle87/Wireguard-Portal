@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22 – 2026-12-27
+
+- Access profiles → Members: name suggestions while typing.
+  - **Users:** matches on name, username and e-mail. Each suggestion shows the account type (local, Microsoft 365, Pocket ID …). Use the arrow keys and Enter, or click. The chosen user is added by id, so two accounts with the same username can't be mixed up.
+  - **OIDC groups:** suggests group names the portal has seen at sign-in or in the background check.
+
 ## 0.21 – 2026-12-27
 
 - Choosing *New server of its own* for a network shows a port field. Enter the UDP port for the new server, or leave it empty to get the next free one. Ports already in use are refused.

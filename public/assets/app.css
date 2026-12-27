@@ -757,3 +757,46 @@ pre.notes {
     flex-wrap: wrap;
     align-items: center;
 }
+
+/* Suggestions under an input (data-autocomplete). */
+.autocomplete-wrap {
+    position: relative;
+}
+
+ul.autocomplete {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 20;
+    margin: 0.25rem 0 0;
+    padding: 0.25rem 0;
+    list-style: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    max-height: 18rem;
+    overflow-y: auto;
+}
+
+ul.autocomplete li {
+    display: flex;
+    flex-direction: column;
+    padding: 0.4rem 0.75rem;
+    cursor: pointer;
+}
+
+ul.autocomplete li:hover,
+ul.autocomplete li.active {
+    background: var(--surface-2, rgba(127, 127, 127, 0.12));
+}
+
+.autocomplete-label {
+    font-weight: 500;
+}
+
+.autocomplete-detail {
+    font-size: 0.8rem;
+    color: var(--muted);
+}

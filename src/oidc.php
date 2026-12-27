@@ -485,6 +485,29 @@ function oidc_groups(array $claims): array
     return array_values(array_unique($groups));
 }
 
+/**
+ * Remembers group names seen at sign-in, as suggestions when linking
+ * profiles to groups (at most 500).
+ */
+function oidc_remember_groups(array $groups): void
+{
+    $seen = json_decode(setting('oidc_seen_groups'), true);
+    $seen = is_array($seen) ? $seen : [];
+    $merged = array_values(array_unique(array_merge($seen, $groups)));
+    sort($merged);
+
+    if ($merged !== $seen) {
+        setting_set('oidc_seen_groups', (string) json_encode(array_slice($merged, 0, 500)));
+    }
+}
+
+function oidc_seen_groups(): array
+{
+    $seen = json_decode(setting('oidc_seen_groups'), true);
+
+    return is_array($seen) ? array_values(array_filter($seen, 'is_string')) : [];
+}
+
 function oidc_in_group(array $groups, string $setting): bool
 {
     $wanted = mb_strtolower(trim(setting($setting)));
@@ -534,6 +557,7 @@ function oidc_provision_user(array $claims, ?string $refreshToken): array
 {
     $sub = (string) $claims['sub'];
     $groups = oidc_groups($claims);
+    oidc_remember_groups($groups);
     $usernameClaim = setting('oidc_username_claim') ?: 'preferred_username';
     $username = (string) ($claims[$usernameClaim] ?? $claims['preferred_username'] ?? $claims['email'] ?? $sub);
     $username = mb_substr($username !== '' ? $username : $sub, 0, 255);
@@ -697,6 +721,7 @@ function oidc_check_users(): string
         }
 
         $groups = oidc_groups($claims);
+        oidc_remember_groups($groups);
 
         if (!oidc_has_access($groups)) {
             oidc_disable_user($user, 'removed from the access group');

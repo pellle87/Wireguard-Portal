@@ -174,8 +174,12 @@ if (is_post()) {
     }
 
     if ($action === 'add_user' && $profile !== null) {
+        // The suggestion list fills in the user id; a typed username works too.
+        $userId = post_int('user_id');
         $username = post_str('username', 255);
-        $user = db_one('SELECT * FROM users WHERE username = ? ORDER BY id LIMIT 1', [$username]);
+        $user = $userId > 0
+            ? db_one('SELECT * FROM users WHERE id = ?', [$userId])
+            : db_one('SELECT * FROM users WHERE username = ? ORDER BY id LIMIT 1', [$username]);
 
         if ($user === null) {
             flash('error', t('user_not_found'));
@@ -292,7 +296,27 @@ render_header(t('nav_profiles'));
                 $showOidc = oidc_enabled() || $oidcGroups !== [];
                 $members = profile_members((int) $editing['id']);
                 $memberIds = array_map('intval', array_column($members, 'id'));
-                $candidates = db_all('SELECT id, username, display_name FROM users ORDER BY display_name, username');
+                $candidates = db_all('SELECT id, username, display_name, email, auth_source FROM users ORDER BY display_name, username');
+                $userSuggestions = [];
+
+                foreach ($candidates as $candidate) {
+                    if (!in_array((int) $candidate['id'], $memberIds, true)) {
+                        $userSuggestions[] = [
+                            'value' => (string) $candidate['id'],
+                            'label' => $candidate['display_name'] ?: $candidate['username'],
+                            'detail' => $candidate['username'] . ' · ' . auth_source_label($candidate['auth_source'])
+                                . (!empty($candidate['email']) && $candidate['email'] !== $candidate['username'] ? ' · ' . $candidate['email'] : ''),
+                        ];
+                    }
+                }
+
+                $groupSuggestions = [];
+
+                foreach (oidc_seen_groups() as $seenGroup) {
+                    if (!in_array(mb_strtolower($seenGroup), array_map('mb_strtolower', $oidcGroups), true)) {
+                        $groupSuggestions[] = ['value' => $seenGroup, 'label' => $seenGroup];
+                    }
+                }
                 ?>
                 <div class="grid-2">
                     <div>
@@ -324,8 +348,9 @@ render_header(t('nav_profiles'));
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="add_oidc_group">
                                 <input type="hidden" name="id" value="<?= (int) $editing['id'] ?>">
-                                <label><?= e(t('group_name')) ?>
-                                    <input type="text" name="group_name" maxlength="191" required placeholder="vpn-management">
+                                <label class="autocomplete-wrap"><?= e(t('group_name')) ?>
+                                    <input type="text" name="group_name" maxlength="191" required placeholder="vpn-management"
+                                           autocomplete="off" data-autocomplete="<?= e((string) json_encode($groupSuggestions)) ?>">
                                 </label>
                                 <button type="submit" class="btn"><?= e(t('add')) ?></button>
                             </form>
@@ -414,16 +439,12 @@ render_header(t('nav_profiles'));
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="add_user">
                             <input type="hidden" name="id" value="<?= (int) $editing['id'] ?>">
-                            <label><?= e(t('user')) ?>
-                                <input type="text" name="username" list="user-candidates" required autocomplete="off" placeholder="<?= e(t('search_user')) ?>">
+                            <input type="hidden" name="user_id" id="add-user-id" value="">
+                            <label class="autocomplete-wrap"><?= e(t('user')) ?>
+                                <input type="text" name="username" required autocomplete="off" placeholder="<?= e(t('search_user')) ?>"
+                                       data-bwignore data-1p-ignore data-lpignore="true"
+                                       data-autocomplete="<?= e((string) json_encode($userSuggestions)) ?>" data-target="#add-user-id">
                             </label>
-                            <datalist id="user-candidates">
-                                <?php foreach ($candidates as $candidate): ?>
-                                    <?php if (!in_array((int) $candidate['id'], $memberIds, true)): ?>
-                                        <option value="<?= e($candidate['username']) ?>"><?= e($candidate['display_name']) ?></option>
-                                    <?php endif; ?>
-                                <?php endforeach; ?>
-                            </datalist>
                             <button type="submit" class="btn"><?= e(t('add')) ?></button>
                         </form>
                         <p class="hint"><?= e(t('add_user_hint')) ?></p>

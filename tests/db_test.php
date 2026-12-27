@@ -479,6 +479,7 @@ check('oidc: azp accepted', oidc_verify_id_token(make_jwt(['aud' => ['wg-portal'
 
 db_exec("INSERT INTO profile_oidc_groups (profile_id, group_name) VALUES (?, 'VPN-Mgmt')", [$mgmtProfileId]);
 $anna = oidc_provision_user($verified, 'refresh-1');
+check('oidc: seen groups remembered for suggestions', in_array('vpn-mgmt', oidc_seen_groups(), true));
 check('oidc: user created', $anna['auth_source'] === 'oidc' && $anna['username'] === 'anna' && $anna['role'] === 'user');
 check('oidc: refresh token stored encrypted', decrypt_secret($anna['oidc_refresh_enc']) === 'refresh-1');
 check('oidc: profile from group (case-insensitive)', in_array($mgmtProfileId, array_map('intval', array_column(user_profiles($anna), 'id')), true));
