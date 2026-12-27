@@ -374,6 +374,7 @@ return [
     'profiles' => 'Profiles',
     'profiles_intro' => 'An access profile is linked to one network. Users and Entra groups are added to the profile as members. Everyone has the default profile; a user can hold several profiles and then chooses one when creating a device.',
     'protocol' => 'Protocol',
+    'provider_not_configured' => '{provider} is not enabled yet. Groups added here take effect once it is configured under',
     'proxy_not_trusted' => 'The request came through a proxy ({ip}) that is not trusted, so the portal sees the proxy\'s address instead of the client\'s. Add {ip} above.',
     'qr_help' => 'Open the WireGuard app, choose Add tunnel → Scan QR code.',
     'qr_unavailable' => 'QR code cannot be generated (qrencode is missing on the server).',

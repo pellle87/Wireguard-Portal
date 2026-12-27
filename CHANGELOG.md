@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23 – 2026-12-27
+
+- Access profiles → Members always show both *Microsoft 365 (Entra) groups* and *OIDC groups*. Before, the Entra section was hidden when only OpenID Connect was configured. You can now control access to each network with Entra groups, OIDC groups or both. A provider that isn't configured yet shows a note and a link to Settings, and its groups take effect once it is configured.
+
 ## 0.22 – 2026-12-27
 
 - Access profiles → Members: name suggestions while typing.

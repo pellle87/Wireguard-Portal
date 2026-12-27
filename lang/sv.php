@@ -374,6 +374,7 @@ return [
     'profiles' => 'Profiler',
     'profiles_intro' => 'En åtkomstprofil kopplas till ett nät. Användare och Entra-grupper läggs till som medlemmar i profilen. Alla har standardprofilen, och en användare kan ha flera profiler och väljer då profil när en enhet skapas.',
     'protocol' => 'Protokoll',
+    'provider_not_configured' => '{provider} är inte aktiverat än. Grupperna du lägger till här börjar gälla när det är konfigurerat under',
     'proxy_not_trusted' => 'Anropet kom via en proxy ({ip}) som inte är betrodd, så portalen ser proxyns adress i stället för klientens. Lägg till {ip} ovan.',
     'qr_help' => 'Öppna WireGuard-appen, välj Lägg till tunnel → Skanna QR-kod.',
     'qr_unavailable' => 'QR-kod kan inte skapas (qrencode saknas på servern).',

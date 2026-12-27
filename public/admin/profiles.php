@@ -292,8 +292,10 @@ render_header(t('nav_profiles'));
                 <?php
                 $groups = profile_groups((int) $editing['id']);
                 $oidcGroups = profile_oidc_groups((int) $editing['id']);
-                $showEntra = entra_enabled() || $groups !== [] || !oidc_enabled();
-                $showOidc = oidc_enabled() || $oidcGroups !== [];
+                // Both providers are always shown, so groups can be linked
+                // before the provider is configured.
+                $showEntra = true;
+                $showOidc = true;
                 $members = profile_members((int) $editing['id']);
                 $memberIds = array_map('intval', array_column($members, 'id'));
                 $candidates = db_all('SELECT id, username, display_name, email, auth_source FROM users ORDER BY display_name, username');
@@ -321,7 +323,13 @@ render_header(t('nav_profiles'));
                 <div class="grid-2">
                     <div>
                         <?php if ($showOidc): ?>
-                            <h3><?= e(t('oidc_groups', ['provider' => oidc_label()])) ?></h3>
+                            <h3><?= e(t('oidc_groups', ['provider' => oidc_enabled() ? oidc_label() : 'OIDC'])) ?></h3>
+                            <?php if (!oidc_enabled()): ?>
+                                <p class="small muted">
+                                    <?= e(t('provider_not_configured', ['provider' => 'OpenID Connect'])) ?>
+                                    <a href="<?= e(url('admin/settings.php#oidc')) ?>"><?= e(t('nav_settings')) ?></a>
+                                </p>
+                            <?php endif; ?>
                             <?php if ($oidcGroups === []): ?>
                                 <p class="muted small"><?= e(t('no_groups')) ?></p>
                             <?php else: ?>
@@ -359,6 +367,12 @@ render_header(t('nav_profiles'));
 
                         <?php if ($showEntra): ?>
                         <h3><?= e(t('entra_groups')) ?></h3>
+                        <?php if (!entra_enabled()): ?>
+                            <p class="small muted">
+                                <?= e(t('provider_not_configured', ['provider' => 'Microsoft 365'])) ?>
+                                <a href="<?= e(url('admin/settings.php#entra')) ?>"><?= e(t('nav_settings')) ?></a>
+                            </p>
+                        <?php endif; ?>
                         <?php if ($groups === []): ?>
                             <p class="muted small"><?= e(t('no_groups')) ?></p>
                         <?php else: ?>
